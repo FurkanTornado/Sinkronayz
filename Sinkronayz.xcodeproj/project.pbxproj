@@ -1,0 +1,263 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000001 /* SinkronayzApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* SinkronayzApp.swift */; };
+		A10000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* ContentView.swift */; };
+		A10000000000000000000003 /* AudioOutputDeviceCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* AudioOutputDeviceCatalog.swift */; };
+		A10000000000000000000006 /* AudioHardwareAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* AudioHardwareAccess.swift */; };
+		A10000000000000000000007 /* SystemAudioSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* SystemAudioSession.swift */; };
+		A10000000000000000000008 /* AudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* AudioEngine.swift */; };
+		A10000000000000000000009 /* Realtime/PCMBridge.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* Realtime/PCMBridge.c */; };
+		A10000000000000000000011 /* AudioDelayControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* AudioDelayControl.swift */; };
+		A10000000000000000000012 /* AudioEqualizerControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* AudioEqualizerControl.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000001 /* SinkronayzApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SinkronayzApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		A20000000000000000000003 /* AudioOutputDeviceCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutputDeviceCatalog.swift; sourceTree = "<group>"; };
+		A20000000000000000000004 /* Sinkronayz.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sinkronayz.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000006 /* AudioHardwareAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioHardwareAccess.swift; sourceTree = "<group>"; };
+		A20000000000000000000007 /* SystemAudioSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAudioSession.swift; sourceTree = "<group>"; };
+		A20000000000000000000008 /* AudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEngine.swift; sourceTree = "<group>"; };
+		A20000000000000000000009 /* Realtime/PCMBridge.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Realtime/PCMBridge.c; sourceTree = "<group>"; };
+		A20000000000000000000010 /* Realtime/PCMBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Realtime/PCMBridge.h; sourceTree = "<group>"; };
+		A20000000000000000000011 /* AudioDelayControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDelayControl.swift; sourceTree = "<group>"; };
+		A20000000000000000000012 /* AudioEqualizerControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEqualizerControl.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A30000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A40000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A40000000000000000000002 /* Sinkronayz */,
+				A40000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A40000000000000000000002 /* Sinkronayz */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* SinkronayzApp.swift */,
+				A20000000000000000000005 /* Info.plist */,
+				A40000000000000000000004 /* UI */,
+				A40000000000000000000005 /* Audio */,
+			);
+			path = Sinkronayz;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000004 /* Sinkronayz.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000004 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000002 /* ContentView.swift */,
+				A20000000000000000000011 /* AudioDelayControl.swift */,
+				A20000000000000000000012 /* AudioEqualizerControl.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000005 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000003 /* AudioOutputDeviceCatalog.swift */,
+				A20000000000000000000010 /* Realtime/PCMBridge.h */,
+				A20000000000000000000009 /* Realtime/PCMBridge.c */,
+				A20000000000000000000008 /* AudioEngine.swift */,
+				A20000000000000000000007 /* SystemAudioSession.swift */,
+				A20000000000000000000006 /* AudioHardwareAccess.swift */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A50000000000000000000001 /* Sinkronayz */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A90000000000000000000002 /* Build configuration list for PBXNativeTarget "Sinkronayz" */;
+			buildPhases = (
+				A30000000000000000000002 /* Sources */,
+				A30000000000000000000001 /* Frameworks */,
+				A30000000000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Sinkronayz;
+			productName = Sinkronayz;
+			productReference = A20000000000000000000004 /* Sinkronayz.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A60000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2650;
+				TargetAttributes = {
+					A50000000000000000000001 = {
+						CreatedOnToolsVersion = 26.5;
+						LastSwiftMigration = 2650;
+					};
+				};
+			};
+			buildConfigurationList = A90000000000000000000001 /* Build configuration list for PBXProject "Sinkronayz" */;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A40000000000000000000001;
+			productRefGroup = A40000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A50000000000000000000001 /* Sinkronayz */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A30000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A30000000000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000001 /* SinkronayzApp.swift in Sources */,
+				A10000000000000000000002 /* ContentView.swift in Sources */,
+				A10000000000000000000011 /* AudioDelayControl.swift in Sources */,
+				A10000000000000000000012 /* AudioEqualizerControl.swift in Sources */,
+				A10000000000000000000003 /* AudioOutputDeviceCatalog.swift in Sources */,
+				A10000000000000000000009 /* Realtime/PCMBridge.c in Sources */,
+				A10000000000000000000008 /* AudioEngine.swift in Sources */,
+				A10000000000000000000007 /* SystemAudioSession.swift in Sources */,
+				A10000000000000000000006 /* AudioHardwareAccess.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A70000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.2;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		A70000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.2;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		A80000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Sinkronayz/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 14.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sinkronayz.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 5.0;
+				SWIFT_OBJC_BRIDGING_HEADER = "Sinkronayz/Sinkronayz-Bridging-Header.h";
+			};
+			name = Debug;
+		};
+		A80000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Sinkronayz/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 14.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sinkronayz.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 5.0;
+				SWIFT_OBJC_BRIDGING_HEADER = "Sinkronayz/Sinkronayz-Bridging-Header.h";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A90000000000000000000001 /* Build configuration list for PBXProject "Sinkronayz" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70000000000000000000001 /* Debug */,
+				A70000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A90000000000000000000002 /* Build configuration list for PBXNativeTarget "Sinkronayz" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A80000000000000000000001 /* Debug */,
+				A80000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A60000000000000000000001 /* Project object */;
+}

@@ -1,0 +1,117 @@
+# macOS metadata
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+/.Spotlight-V100/
+/.Trashes/
+/.TemporaryItems/
+/.fseventsd/
+/.DocumentRevisions-V100/
+/.VolumeIcon.icns
+
+# Xcode build products and local distribution outputs
+/DerivedData/
+/build/
+/Build/
+/dist/
+*.app/
+*.xcarchive/
+*.dSYM/
+*.dSYM.zip
+*.app.zip
+*.dmg
+*.pkg
+*.mpkg
+
+# Xcode personal state; keep project files, shared schemes and workspaces
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# Swift / SwiftPM generated products and machine-specific state
+.build/
+ModuleCache.noindex/
+CompilationCache.noindex/
+SDKStatCaches.noindex/
+Index.noindex/
+*.o
+*.swiftmodule
+*.swiftdoc
+*.swiftsourceinfo
+*.swiftdeps
+*.pcm
+*.dia
+*.hmap
+# xcuserdata/ above also covers personal state in SwiftPM Xcode workspaces.
+# Keep Package.swift, Package.resolved and shared SwiftPM configuration.
+
+# Generated logs, test results, coverage, profiling and crash diagnostics
+logs/
+Logs/
+*.log
+*.xcactivitylog
+*.xcresult/
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+*.gcov
+*.trace/
+/crash-reports/
+/*.crash
+/*.ips
+# Crash-file rules stay root-only so intentional fixtures remain trackable.
+
+# Local temporary files, caches and editor recovery state
+tmp/
+temp/
+.cache/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+# Shared editor settings, scripts and reproducible configuration stay trackable.
+
+# Internal development documentation; keep the root README version-controlled.
+*.md
+!/README.md
+
+# Internal technical reports
+/reports/
+
+# Environment secrets; allow safe examples and templates
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.*.sample
+!.env.template
+!.env.*.template
+
+# Local secret configuration and credential stores
+.secrets
+.credentials
+.netrc
+.git-credentials
+Secrets.xcconfig
+secrets.xcconfig
+*.local.xcconfig
+secrets.local.*
+credentials.local.*
+
+# Private keys, exported signing identities and provisioning profiles
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+id_rsa
+id_ecdsa
+id_ed25519
