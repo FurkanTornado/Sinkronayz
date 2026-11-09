@@ -93,6 +93,7 @@ final class SystemAudioSession: AudioSessionLifecycle, @unchecked Sendable {
     private(set) var configuration = ""
     private(set) var appliedDelays: AppliedAudioDelays?
     private(set) var appliedEqualizers: AppliedAudioEqualizers?
+    private(set) var appliedLowPassFilters: AppliedAudioLowPassFilters?
     // Control-queue diagnostics expose counters only; captured samples are never persisted.
     var statistics: PCMBridgeStats? { bridge.map { PCMBridgeGetStats($0) } }
 
@@ -103,11 +104,13 @@ final class SystemAudioSession: AudioSessionLifecycle, @unchecked Sendable {
 
     func start(firstOutput: AudioDeviceID, secondOutput: AudioDeviceID,
                delays: AudioDelaySettings = AudioDelaySettings(),
-               equalizers: AudioOutputEqualizers = AudioOutputEqualizers()) throws {
+               equalizers: AudioOutputEqualizers = AudioOutputEqualizers(),
+               lowPassFilters: AudioOutputLowPassFilters = AudioOutputLowPassFilters()) throws {
         precondition(!hasResources)
         try delays.validate()
         try equalizers.validate()
-        appliedDelays = nil; appliedEqualizers = nil; configuration = ""
+        try lowPassFilters.validate()
+        appliedDelays = nil; appliedEqualizers = nil; appliedLowPassFilters = nil; configuration = ""
         generation &+= 1
         guard firstOutput != secondOutput else { throw AudioPathError.unsupported("İki farklı fiziksel çıkış seçin.") }
         let h = AudioHardwareAccess.self
@@ -184,6 +187,7 @@ final class SystemAudioSession: AudioSessionLifecycle, @unchecked Sendable {
         let preparedDelays = try delays.configure(b, sourceRate: input.mSampleRate,
                                                  firstOutput: firstOutput, secondOutput: secondOutput)
         let preparedEqualizers = try equalizers.configure(b, firstOutput: firstOutput, secondOutput: secondOutput)
+        let preparedLowPass = try lowPassFilters.configure(b, firstOutput: firstOutput, secondOutput: secondOutput)
         polls = 0; lastStats = PCMBridgeStats()
         for (index, device) in outputs.enumerated() {
             let io = DeviceIO(device, expectedUID: uids[index]); ios.append(io)
@@ -233,6 +237,7 @@ final class SystemAudioSession: AudioSessionLifecycle, @unchecked Sendable {
         started = true
         appliedDelays = preparedDelays
         appliedEqualizers = preparedEqualizers
+        appliedLowPassFilters = preparedLowPass
         configuration = "Tap \(Int(input.mSampleRate)) Hz → \(Int(maps[0].left.format.mSampleRate))/\(Int(maps[1].left.format.mSampleRate)) Hz · Bağımsız IO · Stereo SRC"
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 1, repeating: 1)
@@ -397,7 +402,7 @@ final class SystemAudioSession: AudioSessionLifecycle, @unchecked Sendable {
     func stop() -> [String] {
         timer?.cancel(); timer = nil
         started = false
-        appliedDelays = nil; appliedEqualizers = nil; configuration = ""
+        appliedDelays = nil; appliedEqualizers = nil; appliedLowPassFilters = nil; configuration = ""
         generation &+= 1
         if let bridge { PCMBridgeSetRenderingEnabled(bridge, false) }
         for io in ios {

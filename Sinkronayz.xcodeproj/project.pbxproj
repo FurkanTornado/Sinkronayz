@@ -16,6 +16,7 @@
 		A10000000000000000000009 /* Realtime/PCMBridge.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* Realtime/PCMBridge.c */; };
 		A10000000000000000000011 /* AudioDelayControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* AudioDelayControl.swift */; };
 		A10000000000000000000012 /* AudioEqualizerControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* AudioEqualizerControl.swift */; };
+		A10000000000000000000013 /* AudioLowPassControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* AudioLowPassControl.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -31,6 +32,7 @@
 		A20000000000000000000010 /* Realtime/PCMBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Realtime/PCMBridge.h; sourceTree = "<group>"; };
 		A20000000000000000000011 /* AudioDelayControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDelayControl.swift; sourceTree = "<group>"; };
 		A20000000000000000000012 /* AudioEqualizerControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEqualizerControl.swift; sourceTree = "<group>"; };
+		A20000000000000000000013 /* AudioLowPassControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLowPassControl.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -77,6 +79,7 @@
 				A20000000000000000000002 /* ContentView.swift */,
 				A20000000000000000000011 /* AudioDelayControl.swift */,
 				A20000000000000000000012 /* AudioEqualizerControl.swift */,
+				A20000000000000000000013 /* AudioLowPassControl.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -166,6 +169,7 @@
 				A10000000000000000000002 /* ContentView.swift in Sources */,
 				A10000000000000000000011 /* AudioDelayControl.swift in Sources */,
 				A10000000000000000000012 /* AudioEqualizerControl.swift in Sources */,
+				A10000000000000000000013 /* AudioLowPassControl.swift in Sources */,
 				A10000000000000000000003 /* AudioOutputDeviceCatalog.swift in Sources */,
 				A10000000000000000000009 /* Realtime/PCMBridge.c in Sources */,
 				A10000000000000000000008 /* AudioEngine.swift in Sources */,

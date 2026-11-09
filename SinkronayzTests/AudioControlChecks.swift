@@ -1,3 +1,4 @@
+import Combine
 import CoreAudio
 import Foundation
 
@@ -48,10 +49,17 @@ struct AudioControlChecks {
         try checkWorkerDeviceLossAndRepeatedStop()
         try checkSwiftPCMDelayMapping()
         try checkSwiftPCMEqualizerMapping()
+        try checkSwiftPCMLowPassMapping()
         try await checkEngineDelays()
         try await checkEngineEqualizers()
+        try await checkEngineLowPass()
+        try await checkContinuousSliderInteractions()
+        checkDetachedFocusMonitorLifecycle()
+        try await checkFocusCommitCoordination()
+        try await checkPreciseDelayInput()
         try await checkDelayInteractions()
         try await checkEqualizerInteractions()
+        try await checkLowPassInteractions()
         print("AudioControlChecks: PASS (live HAL format, stale/reconnected selection, injected HAL teardown statuses, rollback, device-loss cleanup, repeated stop; no capture)")
     }
 
@@ -325,7 +333,8 @@ struct AudioControlChecks {
     // Production Swift configuration -> C SRC/EQ -> actual PCM samples. Different
     // destination rates also catch accidentally preparing both slots at one rate.
     private static func equalizerPCM(_ settings: AudioOutputEqualizers, frequency: Double,
-                                     amplitude: Double = 0.05, firstMono: Bool = false) throws -> [[Float]] {
+                                     amplitude: Double = 0.05, firstMono: Bool = false,
+                                     lowPass: AudioOutputLowPassFilters = AudioOutputLowPassFilters()) throws -> [[Float]] {
         func channel(_ rate: Double, _ index: UInt32, channels: UInt32 = 2) -> PCMChannel {
             let format = AudioStreamBasicDescription(mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
                 mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
@@ -341,6 +350,11 @@ struct AudioControlChecks {
         defer { PCMBridgeDestroy(bridge) }
         let applied = try settings.configure(bridge, firstOutput: 101, secondOutput: 202)
         precondition(applied.requested == settings && applied.firstOutput == 101 && applied.secondOutput == 202)
+        let appliedLP = try lowPass.configure(bridge, firstOutput: 101, secondOutput: 202)
+        precondition(appliedLP.requested == lowPass && appliedLP.firstOutput == 101 && appliedLP.secondOutput == 202)
+        var stored = PCMLowPassSettings()
+        precondition(PCMBridgeGetLowPassSettings(bridge, 0, &stored) && stored.enabled == lowPass.first.enabled && stored.cutoffHz == lowPass.first.cutoffHz)
+        precondition(PCMBridgeGetLowPassSettings(bridge, 1, &stored) && stored.enabled == lowPass.second.enabled && stored.cutoffHz == lowPass.second.cutoffHz)
         var result = [[Float](), [Float]()]
         var timestamp = AudioTimeStamp(), empty = AudioBufferList()
         for block in 0..<100 {
@@ -414,6 +428,184 @@ struct AudioControlChecks {
             precondition(output.contains { abs($0) == 1 }) // Actual hard clipping, not a distortion-free limiter.
         }
         print("Swift EQ PCM: PASS (all bands to both mixed-rate outputs, exact bypass/Flat, stereo isolation, post-EQ mono fold-down, bounded hard clipping)")
+    }
+
+    private static func checkSwiftPCMLowPassMapping() throws {
+        let eq = AudioOutputEqualizers(first: .flat, second: AudioEqualizerSettings(enabled: true, midDB: 3))
+        let base = try equalizerPCM(eq, frequency: 1000)
+        let disabled = AudioOutputLowPassFilters(first: AudioLowPassSettings(cutoffHz: 60),
+                                                 second: AudioLowPassSettings(cutoffHz: 400))
+        let bypassed = try equalizerPCM(eq, frequency: 1000, lowPass: disabled)
+        precondition(bypassed == base)
+        for first in [true, false] {
+            var settings = disabled
+            if first { settings.first.enabled = true } else { settings.second.enabled = true }
+            let filtered = try equalizerPCM(eq, frequency: 1000, lowPass: settings)
+            let active = first ? 0 : 1, other = 1 - active
+            precondition(filtered[other] == base[other])
+            let energy = filtered[active].reduce(0.0) { $0 + Double($1 * $1) }
+            let baseline = base[active].reduce(0.0) { $0 + Double($1 * $1) }
+            precondition(energy < baseline * 0.01)
+        }
+        print("Swift low-pass PCM: PASS (mixed-rate mapping, disabled transparency, EQ coexistence, independent filtering)")
+    }
+
+    @MainActor
+    private static func checkEngineLowPass() async throws {
+        let trace = EngineSessionTrace()
+        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        defer { engine.shutdown() }
+        precondition(engine.requestedLowPassFilters == AudioOutputLowPassFilters())
+        for cutoff in [60.0, 150, 400] { try AudioLowPassSettings(cutoffHz: cutoff).validate() }
+        for cutoff in [59.0, 401, 61, 150.1, 150.0.nextUp, .nan, .infinity, -.infinity] {
+            for enabled in [false, true] {
+                do { try engine.setFirstLowPass(AudioLowPassSettings(enabled: enabled, cutoffHz: cutoff)); preconditionFailure("Invalid low-pass accepted") }
+                catch { precondition(engine.requestedLowPassFilters == AudioOutputLowPassFilters()) }
+            }
+        }
+        let first = AudioLowPassSettings(enabled: true, cutoffHz: 60)
+        let second = AudioLowPassSettings(enabled: false, cutoffHz: 400)
+        try engine.setFirstLowPass(first); try engine.setSecondLowPass(second)
+        try engine.setFirstDelay(milliseconds: 25)
+        try engine.setFirstEqualizer(AudioEqualizerSettings(enabled: true, midDB: 3))
+        let eq = engine.requestedEqualizers, delays = engine.requestedDelays
+        precondition(trace.starts.isEmpty && engine.appliedLowPassFilters == nil)
+        let gate = DispatchSemaphore(value: 0)
+        trace.prepareNext(startGate: gate)
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { trace.starts.count == 1 }
+        var latest = first; latest.cutoffHz = 150
+        try engine.setFirstLowPass(latest)
+        gate.signal()
+        try await waitUntil { engine.state == .running && engine.appliedLowPassFilters?.requested.first == latest }
+        precondition(trace.starts.count == 2 && engine.appliedLowPassFilters == AppliedAudioLowPassFilters(
+            requested: engine.requestedLowPassFilters, firstOutput: 101, secondOutput: 202))
+        let count = trace.starts.count
+        try engine.setFirstLowPass(latest)
+        precondition(trace.starts.count == count && engine.state == .running)
+        try engine.setSecondLowPass(AudioLowPassSettings(enabled: true, cutoffHz: 400))
+        precondition(engine.state == .stopping && engine.appliedLowPassFilters == nil)
+        latest.enabled = false
+        try engine.setFirstLowPass(latest)
+        try await waitUntil { engine.state == .running }
+        precondition(trace.starts.count == count + 1 && engine.appliedLowPassFilters?.requested == engine.requestedLowPassFilters)
+        precondition(engine.requestedEqualizers == eq && engine.requestedDelays == delays)
+        try engine.resetFirstEqualizer()
+        try await waitUntil { engine.state == .running }
+        precondition(engine.appliedLowPassFilters?.requested == engine.requestedLowPassFilters)
+        trace.prepareNext(failsLowPass: true)
+        latest.enabled = true
+        try engine.setFirstLowPass(latest)
+        try await waitUntil { if case .failed = engine.state { return true }; return false }
+        precondition(engine.appliedLowPassFilters == nil && engine.requestedLowPassFilters.first == latest && trace.activeCount == 0)
+        engine.stop(); try await waitUntil { engine.state == .ready }
+        engine.start(firstOutput: 505, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        precondition(engine.appliedLowPassFilters?.firstOutput == 505 && engine.appliedLowPassFilters?.requested.first == latest)
+        let beforeStop = trace.starts.count
+        latest.cutoffHz = 400
+        try engine.setFirstLowPass(latest); engine.stop()
+        try await waitUntil { engine.state == .ready }
+        precondition(trace.starts.count == beforeStop && engine.requestedLowPassFilters.first == latest && engine.appliedLowPassFilters == nil)
+        engine.start(firstOutput: 505, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        engine.selectedOutputBecameUnavailable()
+        try await waitUntil { if case .failed = engine.state { return true }; return false }
+        precondition(engine.appliedLowPassFilters == nil && engine.requestedLowPassFilters.first == latest && !trace.overlap)
+        engine.stop(); try await waitUntil { engine.state == .ready }
+        print("Engine low-pass: PASS (validation, identity, coalescing, cancellation, rollback, device loss, EQ/delay retention)")
+    }
+
+    @MainActor
+    private static func checkLowPassInteractions() async throws {
+        precondition(AudioLowPassPresentation.range == 60...400 && AudioLowPassPresentation.step == 5)
+        for cutoff in stride(from: 60, through: 400, by: 5) {
+            let value = Double(cutoff)
+            precondition(AudioLowPassPresentation.quantized(value) == value)
+            precondition(AudioLowPassPresentation.frequency(value) == "\(cutoff) Hz")
+            try AudioLowPassSettings(cutoffHz: value).validate()
+        }
+        precondition(AudioLowPassPresentation.quantized(62.4) == 60 && AudioLowPassPresentation.quantized(62.5) == 65)
+        let trace = EngineSessionTrace()
+        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        defer { engine.shutdown() }
+        let first = AudioLowPassAdjustment(), second = AudioLowPassAdjustment()
+        let commitFirst: @MainActor (AudioLowPassSettings) -> Void = { try! engine.setFirstLowPass($0) }
+        let commitSecond: @MainActor (AudioLowPassSettings) -> Void = { try! engine.setSecondLowPass($0) }
+        precondition(engine.requestedLowPassFilters == AudioOutputLowPassFilters())
+        precondition(AudioLowPassPresentation.appliedDescription(nil) == "Uygulanan Low-Pass: —")
+        second.editingChanged(true, commit: commitSecond)
+        for position in stride(from: 150.0, through: 250, by: 0.5) {
+            second.updateCutoff(AudioLowPassPresentation.quantized(position), requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(second.preview?.cutoffHz == 250 && engine.requestedLowPassFilters.second.cutoffHz == 150 && trace.starts.isEmpty)
+        second.editingChanged(false, commit: commitSecond)
+        precondition(second.preview == nil && engine.requestedLowPassFilters.second == AudioLowPassSettings(cutoffHz: 250))
+        second.setEnabled(true, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        precondition(engine.requestedLowPassFilters.second == AudioLowPassSettings(enabled: true, cutoffHz: 250))
+        first.setEnabled(true, requested: engine.requestedLowPassFilters.first, commit: commitFirst)
+        second.setEnabled(false, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        precondition(engine.requestedLowPassFilters.first == AudioLowPassSettings(enabled: true) && engine.requestedLowPassFilters.second.cutoffHz == 250)
+        try engine.setFirstDelay(milliseconds: 25)
+        try engine.setFirstEqualizer(AudioEqualizerSettings(enabled: true, bassDB: 3))
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        let snapshot = engine.appliedLowPassFilters!
+        precondition(AudioLowPassPresentation.applied(snapshot, first: true, selectedOutput: 101) == engine.requestedLowPassFilters.first)
+        precondition(AudioLowPassPresentation.applied(snapshot, first: false, selectedOutput: 101) == nil)
+        precondition(AudioLowPassPresentation.appliedDescription(snapshot.requested.second) == "Uygulanan Low-Pass: Kapalı (bypass)")
+        let count = trace.starts.count
+        second.editingChanged(true, commit: commitSecond)
+        for position in stride(from: 250.0, through: 400, by: 1) {
+            second.updateCutoff(AudioLowPassPresentation.quantized(position), requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(trace.starts.count == count && engine.appliedLowPassFilters == snapshot && second.preview?.cutoffHz == 400)
+        second.editingChanged(false, commit: commitSecond)
+        precondition(engine.state == .stopping && engine.appliedLowPassFilters == nil)
+        try await waitUntil { engine.state == .running }
+        precondition(trace.starts.count == count + 1 && engine.appliedLowPassFilters?.requested.second.cutoffHz == 400)
+        precondition(engine.requestedDelays.firstMilliseconds == 25 && engine.requestedEqualizers.first.bassDB == 3)
+        let retained = engine.requestedLowPassFilters
+        try engine.resetFirstEqualizer()
+        try await waitUntil { engine.state == .running }
+        precondition(engine.appliedLowPassFilters?.requested == retained)
+        let noOp = trace.starts.count
+        second.updateCutoff(400, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(second.preview == nil && trace.starts.count == noOp)
+        // Keyboard/AX burst coalesces and toggle flushes its latest cutoff.
+        second.updateCutoff(245, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        second.updateCutoff(255, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        second.setEnabled(true, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        try await waitUntil { engine.state == .running }
+        precondition(engine.requestedLowPassFilters.second == AudioLowPassSettings(enabled: true, cutoffHz: 255))
+        let keyboardStarts = trace.starts.count
+        second.updateCutoff(260, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        second.updateCutoff(265, requested: engine.requestedLowPassFilters.second, commit: commitSecond)
+        try await waitUntil { engine.state == .running && engine.appliedLowPassFilters?.requested.second.cutoffHz == 265 }
+        precondition(trace.starts.count == keyboardStarts + 1 && second.preview == nil)
+        // A separate delay text draft is unaffected by low-pass previews and cancellation.
+        let delay = AudioDelayAdjustment()
+        delay.beginTextEditing(requested: engine.requestedDelays.firstMilliseconds)
+        delay.editText("40")
+        first.updateCutoff(200, requested: engine.requestedLowPassFilters.first, commit: commitFirst)
+        first.cancel()
+        precondition(delay.draft == "40" && engine.requestedDelays.firstMilliseconds == 25)
+        delay.cancel()
+        trace.prepareNext(failsLowPass: true)
+        first.setEnabled(false, requested: engine.requestedLowPassFilters.first, commit: commitFirst)
+        try await waitUntil { if case .failed = engine.state { return true }; return false }
+        precondition(engine.appliedLowPassFilters == nil && !engine.requestedLowPassFilters.first.enabled)
+        first.cancel(); second.cancel()
+        engine.stop(); try await waitUntil { engine.state == .ready }
+        engine.start(firstOutput: 505, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        precondition(AudioLowPassPresentation.applied(engine.appliedLowPassFilters, first: true, selectedOutput: 505) == engine.requestedLowPassFilters.first)
+        precondition(!trace.overlap)
+        engine.stop(); try await waitUntil { engine.state == .ready }
+        print("Low-pass UI interactions: PASS (range/steps, preview, independent slots, bypass retention, device identity, restart/failure, EQ/delay)")
     }
 
     @MainActor
@@ -552,6 +744,198 @@ struct AudioControlChecks {
     }
 
     @MainActor
+    private static func checkContinuousSliderInteractions() async throws {
+        let first = AudioDelayAdjustment(), second = AudioDelayAdjustment()
+        let equalizer = AudioEqualizerAdjustment()
+        var requested = 100.0, commits: [Double] = []
+        let save: @MainActor (Double) -> Void = { requested = $0; commits.append($0) }
+        defer { first.cancel(); second.cancel(); equalizer.cancel() }
+        precondition(AudioSliderPosition.quantized(0.49, in: 0...1000) == 0)
+        precondition(AudioSliderPosition.quantized(999.6, in: 0...1000) == 1000)
+        precondition(AudioSliderPosition.quantized(-10, in: 0...1000) == 0)
+        precondition(AudioSliderPosition.quantized(1001, in: 0...1000) == 1000)
+        precondition(AudioSliderPosition.quantized(-5.6, in: AudioEqualizerSettings.bassRange) == -6)
+        precondition(AudioSliderPosition.quantized(-11.6, in: AudioEqualizerSettings.midRange) == -12)
+        precondition(AudioSliderPosition.quantized(5.7, in: AudioEqualizerSettings.trebleRange) == 6)
+        first.editingChanged(true, commit: save)
+        for raw in [100.1, 100.2, 100.49, 100.51, 100.8, 101.49] {
+            first.update(AudioSliderPosition.quantized(raw, in: 0...1000), commit: save)
+            precondition(first.displayed(requested).rounded() == first.displayed(requested))
+            precondition(commits.isEmpty && requested == 100 && second.preview == nil)
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(commits.isEmpty && first.preview == 101)
+        first.editingChanged(false, commit: save)
+        precondition(commits == [101] && requested == 101 && first.preview == nil)
+        first.beginTextEditing(requested: requested)
+        first.step(1, requested: requested, commit: save)
+        try await waitUntil { first.preview == nil }
+        precondition(requested == 102 && first.draft == "102")
+        first.editText("103")
+        precondition(first.draft == "103")
+        precondition(first.finishTextEditing(commit: save, discardInvalid: false))
+        precondition(requested == 103 && first.draft == nil)
+        var eqRequested = AudioEqualizerSettings(), eqCommits: [AudioEqualizerSettings] = []
+        let saveEQ: @MainActor (AudioEqualizerSettings) -> Void = { eqRequested = $0; eqCommits.append($0) }
+        equalizer.editingChanged(true, commit: saveEQ)
+        for raw in [-5.9, -5.6, -5.4, -4.8] {
+            equalizer.updateBand(\.bassDB, value: AudioSliderPosition.quantized(raw, in: AudioEqualizerSettings.bassRange),
+                                 requested: eqRequested, commit: saveEQ)
+        }
+        precondition(eqCommits.isEmpty && equalizer.preview?.bassDB == -5 && eqRequested.bassDB == 0)
+        equalizer.editingChanged(false, commit: saveEQ)
+        precondition(eqCommits.count == 1 && eqRequested.bassDB == -5)
+        print("Continuous sliders: PASS (quantization, bounds, integer previews, drag-only updates and one release commit)")
+    }
+
+    @MainActor
+    private static func checkDetachedFocusMonitorLifecycle() {
+        weak var released: DelayFocusDismissal.MonitorView?
+        do {
+            let view = DelayFocusDismissal.MonitorView()
+            released = view
+            var callbacks = 0
+            for _ in 0..<5 {
+                view.configure(active: true) { callbacks += 1 }
+                precondition(view.window == nil && view.hitTest(.zero) == nil)
+                view.configure(active: false) { callbacks += 1 }
+                view.stopMonitoring()
+            }
+            DelayFocusDismissal.dismantleNSView(view, coordinator: ())
+            precondition(callbacks == 0)
+        }
+        precondition(released == nil)
+        print("Detached focus monitor: PASS (repeated setup/teardown, no hit target or retain cycle; no window/events)")
+    }
+
+    @MainActor
+    private static func checkFocusCommitCoordination() async throws {
+        let trace = EngineSessionTrace()
+        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        let first = AudioDelayAdjustment(), second = AudioDelayAdjustment()
+        var firstCommits = 0, secondCommits = 0
+        let commitFirst: @MainActor (Double) -> Void = { firstCommits += 1; try! engine.setFirstDelay(milliseconds: $0) }
+        let commitSecond: @MainActor (Double) -> Void = { secondCommits += 1; try! engine.setSecondDelay(milliseconds: $0) }
+        defer { first.cancel(); second.cancel(); engine.shutdown() }
+
+        first.beginTextEditing(requested: 0)
+        first.editText("226")
+        precondition(first.finishTextEditing(commit: commitFirst, discardInvalid: false)) // Return
+        precondition(first.finishTextEditing(commit: commitFirst, discardInvalid: true)) // subsequent blur
+        precondition(firstCommits == 1 && engine.requestedDelays.firstMilliseconds == 226 && engine.appliedDelays == nil)
+
+        first.beginTextEditing(requested: 226)
+        first.editText("227")
+        precondition(first.finishTextEditing(commit: commitFirst, discardInvalid: true)) // other field or blank
+        second.beginTextEditing(requested: engine.requestedDelays.secondMilliseconds)
+        second.editText("12")
+        precondition(second.finishTextEditing(commit: commitSecond, discardInvalid: true))
+        precondition(engine.requestedDelays == AudioDelaySettings(firstMilliseconds: 227, secondMilliseconds: 12))
+        first.beginTextEditing(requested: 227)
+        first.editText("-2")
+        precondition(!first.finishTextEditing(commit: commitFirst, discardInvalid: true))
+        precondition(first.hasInvalidInput && engine.requestedDelays.firstMilliseconds == 227 && firstCommits == 2)
+        first.beginTextEditing(requested: 227)
+        first.editText("300")
+        first.cancelTextEditing(commit: commitFirst)
+        precondition(first.finishTextEditing(commit: commitFirst, discardInvalid: true))
+        precondition(engine.requestedDelays.firstMilliseconds == 227 && firstCommits == 2)
+
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        first.beginTextEditing(requested: engine.requestedDelays.firstMilliseconds)
+        first.editText("226")
+        precondition(first.finishTextEditing(commit: commitFirst, discardInvalid: true))
+        // The click's step action reads the engine after focus loss, not a stale view snapshot.
+        first.step(1, requested: engine.requestedDelays.firstMilliseconds, commit: commitFirst)
+        precondition(first.preview == 227 && engine.requestedDelays.firstMilliseconds == 226)
+        try await waitUntil { first.preview == nil && engine.state == .running && engine.appliedDelays?.requested.firstMilliseconds == 227 }
+        precondition(engine.requestedDelays.secondMilliseconds == 12 && secondCommits == 1 && !trace.overlap)
+        engine.stop()
+        try await waitUntil { engine.state == .ready }
+        print("Focus commit coordination: PASS (Return/blur idempotence, slots, validation, cancel, live requested value and serial restart; no GUI)")
+    }
+
+    @MainActor
+    private static func checkPreciseDelayInput() async throws {
+        for (text, expected) in [("0", 0.0), ("1000", 1000.0), ("226", 226.0), ("001", 1.0)] {
+            precondition(AudioDelayAdjustment.parse(text) == expected)
+        }
+        for text in ["", "-1", "+1", "1.5", "1001", " 1", "abc", "١", "999999999999999999999999"] {
+            precondition(AudioDelayAdjustment.parse(text) == nil)
+        }
+        let first = AudioDelayAdjustment(), second = AudioDelayAdjustment()
+        var requested = 225.0, other = 10.0, commits: [Double] = []
+        let save: @MainActor (Double) -> Void = { requested = $0; commits.append($0) }
+        let saveOther: @MainActor (Double) -> Void = { other = $0 }
+        defer { first.cancel(); second.cancel() }
+        var notifications = 0
+        let subscription = first.objectWillChange.sink { notifications += 1 }
+        first.beginTextEditing(requested: requested)
+        first.editText("226")
+        precondition(first.draft == "226" && first.displayed(requested) == 225 && commits.isEmpty)
+        precondition(first.finishTextEditing(commit: save, discardInvalid: false))
+        precondition(requested == 226 && first.displayed(requested) == 226 && commits == [226])
+        precondition(first.draft == nil && first.preview == nil && notifications > 0)
+        first.editText("226") // A late TextField setter after Return cannot resurrect the session.
+        precondition(first.draft == nil)
+        precondition(first.finishTextEditing(commit: save, discardInvalid: true)) // focus loss after Return
+        precondition(commits == [226])
+        withExtendedLifetime(subscription) {}
+        first.beginTextEditing(requested: requested)
+        first.editText("1.5")
+        precondition(!first.finishTextEditing(commit: save, discardInvalid: false))
+        precondition(first.hasInvalidInput && first.draft == "1.5" && requested == 226)
+        precondition(!first.finishTextEditing(commit: save, discardInvalid: true))
+        precondition(first.draft == nil && first.hasInvalidInput && requested == 226)
+        first.step(1, requested: requested, commit: save)
+        first.step(1, requested: requested, commit: save)
+        first.step(-1, requested: requested, commit: save)
+        precondition(first.displayed(requested) == 227 && requested == 226 && other == 10)
+        second.step(-1, requested: other, commit: saveOther)
+        try await waitUntil { first.preview == nil && second.preview == nil }
+        precondition(requested == 227 && other == 9 && commits == [226, 227])
+        first.step(-1, requested: 0, commit: save)
+        first.step(1, requested: 1000, commit: save)
+        precondition(first.preview == nil && commits == [226, 227])
+        first.beginTextEditing(requested: requested)
+        first.editText("1000")
+        first.step(-1, requested: requested, commit: save)
+        precondition(first.draft == "999" && first.displayed(requested) == 999)
+        first.editText("23") // typing cancels the step timer and preserves a partial draft
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(first.draft == "23" && requested == 227)
+        first.commit(save) // Start/Stop flushes a valid draft once.
+        precondition(requested == 23 && first.preview == nil && first.draft == nil)
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(commits == [226, 227, 23])
+        first.step(1, requested: requested, commit: save)
+        first.beginTextEditing(requested: requested)
+        first.editText("invalid")
+        precondition(!first.finishTextEditing(commit: save, discardInvalid: true))
+        precondition(requested == 24 && first.hasInvalidInput && first.draft == nil && first.preview == nil)
+        first.beginTextEditing(requested: requested)
+        first.editText("invalid")
+        first.commit(save)
+        precondition(requested == 24 && first.hasInvalidInput && first.draft == nil)
+        first.beginTextEditing(requested: requested)
+        first.editText("30")
+        first.cancelTextEditing(commit: save)
+        precondition(first.draft == nil && requested == 24)
+        first.editText("30")
+        precondition(first.draft == nil)
+        first.beginTextEditing(requested: requested)
+        first.editText("500")
+        first.useSlider()
+        first.editingChanged(true, commit: save)
+        first.update(400, commit: save)
+        precondition(first.displayed(requested) == 400 && requested == 24 && first.draft == nil)
+        first.editingChanged(false, commit: save)
+        precondition(requested == 400 && commits.last == 400)
+        print("Precise delay input: PASS (parsing, validation, steps, preview isolation, coalescing, draft flush/cancel and slider handoff)")
+    }
+
+    @MainActor
     private static func checkDelayInteractions() async throws {
         let trace = EngineSessionTrace()
         let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
@@ -617,7 +1001,8 @@ struct AudioControlChecks {
 
         // Start flushes a pending keyboard selection; its old timer cannot restart later.
         first.update(0, commit: commitFirst)
-        second.update(160, commit: commitSecond)
+        second.beginTextEditing(requested: engine.requestedDelays.secondMilliseconds)
+        second.editText("160")
         first.commit(commitFirst); second.commit(commitSecond)
         let startsBefore = trace.starts.count
         engine.start(firstOutput: 101, secondOutput: 202)
@@ -625,8 +1010,13 @@ struct AudioControlChecks {
         try await Task.sleep(for: .milliseconds(350))
         precondition(trace.starts.count == startsBefore + 1 && !trace.overlap)
         precondition(engine.appliedDelays?.requested == AudioDelaySettings(firstMilliseconds: 0, secondMilliseconds: 160))
+        first.beginTextEditing(requested: engine.requestedDelays.firstMilliseconds)
+        first.editText("42")
         engine.stop()
+        first.commit(commitFirst)
         try await waitUntil { engine.state == .ready }
+        precondition(engine.requestedDelays.firstMilliseconds == 42 && engine.appliedDelays == nil)
+        precondition(trace.starts.count == startsBefore + 1 && !trace.overlap)
         print("Delay UI interactions: PASS (drag preview/release, independent keyboard coalescing, cancellation, confirmed rounding, restart failure/recovery, lifecycle controls; no GUI/capture)")
     }
 
@@ -906,19 +1296,21 @@ private final class FakeAudioSession: AudioSessionLifecycle, @unchecked Sendable
     private let queue: DispatchQueue
     private let failureHandler: AudioSessionFailureHandler
     private let failsDuringStart: Bool
+    private let failsLowPass: Bool
     private var cleanupFailuresRemaining: Int
     private(set) var hasResources = false
     private(set) var receivedOutputs: [AudioDeviceID] = []
     private(set) var stopCalls = 0
     private(set) var appliedDelays: AppliedAudioDelays?
     private(set) var appliedEqualizers: AppliedAudioEqualizers?
+    private(set) var appliedLowPassFilters: AppliedAudioLowPassFilters?
     private let startGate: DispatchSemaphore?
     private let onStart: @Sendable (AudioDelaySettings) -> Void
     private let onStop: @Sendable () -> Void
     private let reportsFailureDuringStart: Bool
 
     init(queue: DispatchQueue, failureHandler: AudioSessionFailureHandler,
-         failsDuringStart: Bool = false, cleanupFailuresRemaining: Int = 0,
+         failsDuringStart: Bool = false, failsLowPass: Bool = false, cleanupFailuresRemaining: Int = 0,
          startGate: DispatchSemaphore? = nil,
          reportsFailureDuringStart: Bool = false,
          onStart: @escaping @Sendable (AudioDelaySettings) -> Void = { _ in },
@@ -926,13 +1318,14 @@ private final class FakeAudioSession: AudioSessionLifecycle, @unchecked Sendable
         self.queue = queue
         self.failureHandler = failureHandler
         self.failsDuringStart = failsDuringStart
+        self.failsLowPass = failsLowPass
         self.cleanupFailuresRemaining = cleanupFailuresRemaining
         self.startGate = startGate; self.onStart = onStart; self.onStop = onStop
         self.reportsFailureDuringStart = reportsFailureDuringStart
     }
 
     func start(firstOutput: AudioDeviceID, secondOutput: AudioDeviceID, delays: AudioDelaySettings,
-               equalizers: AudioOutputEqualizers) throws {
+               equalizers: AudioOutputEqualizers, lowPassFilters: AudioOutputLowPassFilters) throws {
         receivedOutputs = [firstOutput, secondOutput]
         hasResources = true
         onStart(delays)
@@ -944,12 +1337,15 @@ private final class FakeAudioSession: AudioSessionLifecycle, @unchecked Sendable
                                           firstFrames: UInt32(floor(delays.firstMilliseconds * 44.1 + 0.5)),
                                           secondFrames: UInt32(floor(delays.secondMilliseconds * 44.1 + 0.5)))
         appliedEqualizers = AppliedAudioEqualizers(requested: equalizers, firstOutput: firstOutput, secondOutput: secondOutput)
+        if failsLowPass { throw AudioPathError.unsupported("simulated low-pass configuration failure") }
+        appliedLowPassFilters = AppliedAudioLowPassFilters(requested: lowPassFilters, firstOutput: firstOutput, secondOutput: secondOutput)
     }
 
     func stop() -> [String] {
         stopCalls += 1
         appliedDelays = nil
         appliedEqualizers = nil
+        appliedLowPassFilters = nil
         if cleanupFailuresRemaining > 0 {
             cleanupFailuresRemaining -= 1
             return [TestFailure.cleanup.localizedDescription]
@@ -982,7 +1378,7 @@ private final class EngineSessionTrace: @unchecked Sendable {
     private var active: Set<Int> = []
     private var sessions: [FakeAudioSession] = []
     private var sawOverlap = false
-    private var nextFails = false, nextCleanup = 0
+    private var nextFails = false, nextLowPassFails = false, nextCleanup = 0
     private var nextGate: DispatchSemaphore?
     private var nextImmediateFailure = false
     var starts: [AudioDelaySettings] { lock.withLock { recordedStarts } }
@@ -990,10 +1386,10 @@ private final class EngineSessionTrace: @unchecked Sendable {
     var activeCount: Int { lock.withLock { active.count } }
     var latestSession: FakeAudioSession? { lock.withLock { sessions.last } }
     var firstSession: FakeAudioSession? { lock.withLock { sessions.first } }
-    func prepareNext(failsStart: Bool = false, cleanupFailures: Int = 0, startGate: DispatchSemaphore? = nil,
+    func prepareNext(failsStart: Bool = false, failsLowPass: Bool = false, cleanupFailures: Int = 0, startGate: DispatchSemaphore? = nil,
                      reportsFailureDuringStart: Bool = false) {
         lock.withLock {
-            nextFails = failsStart; nextCleanup = cleanupFailures; nextGate = startGate
+            nextFails = failsStart; nextLowPassFails = failsLowPass; nextCleanup = cleanupFailures; nextGate = startGate
             nextImmediateFailure = reportsFailureDuringStart
         }
     }
@@ -1001,7 +1397,7 @@ private final class EngineSessionTrace: @unchecked Sendable {
         lock.withLock {
             let id = sessions.count
             let session = FakeAudioSession(queue: queue, failureHandler: handler,
-                                           failsDuringStart: nextFails, cleanupFailuresRemaining: nextCleanup, startGate: nextGate,
+                                           failsDuringStart: nextFails, failsLowPass: nextLowPassFails, cleanupFailuresRemaining: nextCleanup, startGate: nextGate,
                                            reportsFailureDuringStart: nextImmediateFailure,
                                            onStart: { [weak self] delays in
                                                guard let self else { return }
@@ -1013,7 +1409,7 @@ private final class EngineSessionTrace: @unchecked Sendable {
                                                guard let self else { return }
                                                _ = self.lock.withLock { self.active.remove(id) }
                                            })
-            nextFails = false; nextCleanup = 0; nextGate = nil; nextImmediateFailure = false
+            nextFails = false; nextLowPassFails = false; nextCleanup = 0; nextGate = nil; nextImmediateFailure = false
             sessions.append(session)
             return session
         }

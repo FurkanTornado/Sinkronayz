@@ -33,6 +33,14 @@ typedef struct {
     double bassDB, midDB, trebleDB;
 } PCMEqualizerSettings;
 
+// Independent optional fourth-order low-pass for one output slot.
+enum { PCMLowPassMinimumCutoffHz = 60, PCMLowPassMaximumCutoffHz = 400,
+       PCMLowPassCutoffStepHz = 5, PCMLowPassDefaultCutoffHz = 150 };
+typedef struct {
+    bool enabled;
+    double cutoffHz;
+} PCMLowPassSettings;
+
 bool PCMChannelIsSupported(PCMChannel channel);
 // One producer and exactly one consumer per output. All storage and sinc tables are
 // prepared here. Rates come from the mapped streams, never the aggregate nominal rate.
@@ -57,8 +65,20 @@ bool PCMBridgeConfigureDelays(PCMBridge * _Nonnull bridge, double firstMilliseco
 // is enabled=true with bassDB, midDB and trebleDB all zero.
 bool PCMBridgeConfigureEqualizer(PCMBridge * _Nonnull bridge, uint32_t outputIndex,
     PCMEqualizerSettings settings);
-// Retains configured delays/EQ and rendering gate, clears PCM, cursors, servo,
-// EQ history and counters.
+// Control-thread only; all callbacks must be stopped and joined. The cutoff must
+// be a finite exact multiple of 5 Hz in 60...400, even while disabled. Invalid
+// settings leave configuration and history untouched. Defaults: disabled, 150 Hz.
+// Active LP follows EQ and precedes mono fold-down/output conversion. Non-finite
+// input clears that channel's history; active input and output are bounded to +/-1.
+// Filtering has frequency-dependent phase/group delay, but no added buffering.
+bool PCMBridgeConfigureLowPass(PCMBridge * _Nullable bridge, uint32_t outputIndex,
+    PCMLowPassSettings settings);
+// Control-thread only, while callbacks are stopped and joined. On failure, *settings
+// is unchanged. Reports the stored configuration, not an engine-applied snapshot.
+bool PCMBridgeGetLowPassSettings(const PCMBridge * _Nullable bridge, uint32_t outputIndex,
+    PCMLowPassSettings * _Nullable settings);
+// Retains configured delays/EQ/low-pass and rendering gate, clears PCM, cursors, servo,
+// filter histories and counters.
 // Configure/Reset/Destroy require ALL capture/output callbacks stopped and joined;
 // renderingEnabled=false alone is NOT a synchronization barrier. Never call from IO.
 void PCMBridgeReset(PCMBridge * _Nonnull bridge);

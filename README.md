@@ -1,6 +1,6 @@
 # Sinkronayz
 
-macOS sistem sesini iki farklı fiziksel çıkışta çalan, her çıkışa bağımsız **0–1000 ms** ek PCM gecikmesi ve **üç bant EQ** uygulayan yerel SwiftUI uygulaması. T01–T03 MVP ve T06 bağımsız EQ işlevi tamamlandı; kullanıcı temel playback, senkronizasyon ve EQ işlevlerini manuel olarak doğrulayıp kabul ettiğini bildirdi.
+macOS sistem sesini iki farklı fiziksel çıkışta çalan, her çıkışa bağımsız **0–1000 ms** ek PCM gecikmesi, **üç bant EQ** ve bağımsız **Low-Pass** uygulayan yerel SwiftUI uygulaması. T01–T03 MVP ve T06 bağımsız EQ işlevi tamamlandı; kullanıcı temel playback, senkronizasyon ve EQ işlevlerini manuel olarak doğrulayıp kabul ettiğini bildirdi.
 
 ## Yerel derleme ve açılış
 
@@ -16,16 +16,17 @@ Release için `-configuration Release` kullanın; uygulama `build/Build/Products
 ## Kullanım
 
 1. MacBook hoparlörü ve bağlı Bluetooth/USB hoparlör gibi **iki farklı fiziksel aygıt** seçin. Aggregate ve Multi-Output aygıtlar listelenmez. İkiden az çıkış varsa Başlat kullanılamaz.
-2. Her çıkışın **Eklenen gecikme (ms)** slider’ını ayarlayın. Değerler birinci/ikinci çıkış yuvasına aittir; aygıtı değiştirince o yuvanın ayarı korunur. Kalıcı aygıt profili kaydedilmez.
+2. Her çıkışın **Eklenen gecikme** slider’ını, milisaniye alanını veya −1/+1 düğmelerini kullanın. Alan 0–1000 arasında tam sayı kabul eder; Enter veya odak kaybında geçerli değer kaydedilir, Escape düzenlemeyi iptal eder. Değerler birinci/ikinci çıkış yuvasına aittir; aygıtı değiştirince o yuvanın ayarı korunur. Kalıcı aygıt profili kaydedilmez.
 3. Her çıkışta **Bass: −6…+6 dB**, **Mid ve Treble: −12…+6 dB** aralıklarını 1 dB adımlarla bağımsız ayarlayın. **EQ açık** anahtarı yalnızca o çıkışı etkiler; kapatmak bantları saklayarak filtreyi bypass eder, yeniden açmak aynı ayarları kullanır. **Flat (sıfırla)** EQ'yu açıp üç bandı 0 dB yapar. EQ ayarları da çıkış yuvasında korunur.
-4. **Başlat** ile çalmayı başlatın. macOS isterse **sistem sesi kaydı** iznini verin. İzin reddedildiyse Sistem Ayarları → Gizlilik ve Güvenlik içindeki ilgili ses kaydı bölümünü kontrol edin. Mikrofon veya ekran görüntüsü yakalama izni kullanılmaz.
-5. Normal sistem çıkışını kullanan tarayıcı/oynatıcıda ses açın. **İstenen** kayıtlı istektir; sürüklerken **Önizleme** gösterilir. **Uygulanan** yalnızca motor başarılı başlangıcı doğruladığında görünür: gecikmede etkili ms, EQ'da onaylanmış açık/kapalı durumu ve etkin bantlar. Geçişte, dururken veya hatada `—` olur.
-6. Slider bırakılınca ayar motora iletilir; klavye/erişilebilirlik adımları 300 ms boyunca birleştirilir. Çalarken güvenli durdurma → temizleme → yeniden başlatma nedeniyle kısa ses kesintisi olur. Dururken seçilen değer sonraki Başlat'ta uygulanır. Başarısızlıkta istek korunur ve hata gösterilir; aygıt/izni kontrol edip tekrar Başlat'ı deneyin.
-7. Aygıt değiştirmeden önce Sinkronayz içindeki **Durdur**'a basın; kaynak müziği duraklatmak motoru durdurmaz. Durdur veya uygulamadan çıkış yakalama kaynaklarını bırakıp normal ses yolunu geri açar; Stop/Start aynı oturumdaki istenen gecikme ve EQ ayarlarını korur. Hata sonrasında aygıt seçimini ve EQ kontrollerini açmak için Durdur kullanın. **Yenile** aygıt listesini günceller.
+4. Her çıkışta **Low-Pass** anahtarı filtreyi açıp kapatır; kesim slider’ı 60–400 Hz arasında 5 Hz adımlarla çalışır. Kapalıyken seçilen frekans saklanır; ayar diğer çıkışı ve EQ’yu değiştirmez. Filtre yüksek frekansları azaltır.
+5. **Başlat** ile çalmayı başlatın. macOS isterse **sistem sesi kaydı** iznini verin. İzin reddedildiyse Sistem Ayarları → Gizlilik ve Güvenlik içindeki ilgili ses kaydı bölümünü kontrol edin. Mikrofon veya ekran görüntüsü yakalama izni kullanılmaz.
+6. Normal sistem çıkışını kullanan tarayıcı/oynatıcıda ses açın. **İstenen** kayıtlı istektir; sürüklerken **Önizleme** gösterilir. **Uygulanan** yalnızca motor başarılı başlangıcı doğruladığında görünür: gecikmede etkili ms, EQ ve Low-Pass için onaylanmış açık/kapalı durum ve etkin değerler. Geçişte, dururken veya hatada `—` olur.
+7. Slider bırakılınca ayar motora iletilir; klavye/erişilebilirlik adımları 300 ms boyunca birleştirilir. Çalarken güvenli durdurma → temizleme → yeniden başlatma nedeniyle kısa ses kesintisi olur. Dururken seçilen değer sonraki Başlat'ta uygulanır. Başarısızlıkta istek korunur ve hata gösterilir; aygıt/izni kontrol edip tekrar Başlat'ı deneyin.
+8. Aygıt değiştirmeden önce Sinkronayz içindeki **Durdur**'a basın; kaynak müziği duraklatmak motoru durdurmaz. Durdur veya uygulamadan çıkış yakalama kaynaklarını bırakıp normal ses yolunu geri açar; Stop/Start aynı oturumdaki istenen gecikme, EQ ve Low-Pass ayarlarını korur. Hata sonrasında aygıt seçimini, EQ ve Low-Pass kontrollerini açmak için Durdur kullanın. **Yenile** aygıt listesini günceller.
 
 Eklenen gecikme, aygıtın doğal gecikmesinden ayrıdır ve Bluetooth gecikmesini azaltmaz: erken duyulan çıkışı bekletir. Motorun ortak başlangıç tamponu da ek gecikmeden ayrıdır. Slider değeri toplam akustik gecikme veya eşitleme doğruluğu ölçümü değildir.
 
-Yüksek EQ artırımları, özellikle yüksek seviyeli seste **hard clipping ve bozulma** oluşturabilir. Otomatik headroom telafisi yoktur; artırılmış EQ için bozulmasız çalma garantisi verilmez. Bypass ve Flat nötrdür.
+Yüksek EQ artırımları, özellikle yüksek seviyeli seste **hard clipping ve bozulma** oluşturabilir. Otomatik headroom telafisi yoktur; artırılmış EQ için bozulmasız çalma garantisi verilmez. EQ için Bypass ve Flat nötrdür; Low-Pass bağımsız çalışır.
 
 ## MVP sınırları ve doğrulama
 

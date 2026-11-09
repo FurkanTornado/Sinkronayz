@@ -54,12 +54,17 @@ struct AudioEqualizerControl: View {
     let identifier: String
     let commit: @MainActor (AudioEqualizerSettings) -> Void
     let reset: @MainActor () -> Void
+    @State private var activeBand: String?
+    @State private var dragPosition: Double?
 
     private var displayed: AudioEqualizerSettings { adjustment.preview ?? requested }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
+                Text("Ekolayzer")
+                    .font(.headline)
+                Spacer()
                 Toggle("EQ açık", isOn: Binding(
                     get: { displayed.enabled },
                     set: { enabled in
@@ -70,8 +75,7 @@ struct AudioEqualizerControl: View {
                 .controlSize(.small)
                 .accessibilityLabel("\(outputLabel), EQ açık")
                 .accessibilityIdentifier("\(identifier)Enabled")
-                Spacer()
-                Button("Flat (sıfırla)") {
+                Button("Flat") {
                     adjustment.resetEqualizer(reset)
                 }
                 .accessibilityLabel("\(outputLabel), EQ Flat sıfırla")
@@ -79,51 +83,63 @@ struct AudioEqualizerControl: View {
                 .help("EQ'yu açar ve üç bandı 0 dB yapar.")
             }
 
+            Text(adjustment.preview == nil ? "İstenen değerler" : "Önizleme")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
             band("Bass", key: \.bassDB, range: AudioEqualizerSettings.bassRange)
             band("Mid", key: \.midDB, range: AudioEqualizerSettings.midRange)
             band("Treble", key: \.trebleDB, range: AudioEqualizerSettings.trebleRange)
 
             Text(AudioEqualizerPresentation.appliedDescription(applied))
-                .font(.callout)
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("\(identifier)Applied")
-            Text("Kapalıyken bant ayarları saklanır; ses filtresiz geçer.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .onDisappear { adjustment.cancel() }
+        .onChange(of: adjustment.preview) { previous, current in
+            if activeBand != nil && previous != nil && current == nil {
+                activeBand = nil
+                dragPosition = nil
+            }
+        }
+        .onDisappear {
+            activeBand = nil
+            dragPosition = nil
+            adjustment.cancel()
+        }
     }
 
     private func band(_ label: String, key: WritableKeyPath<AudioEqualizerSettings, Double>,
                       range: ClosedRange<Double>) -> some View {
-        VStack(spacing: 3) {
-            HStack {
-                Text(label)
-                Spacer()
-                Text("\(adjustment.preview == nil ? "İstenen" : "Önizleme"): \(AudioEqualizerPresentation.decibels(displayed[keyPath: key]))")
-                    .monospacedDigit()
-            }
+        HStack(spacing: 10) {
+            Text(label)
+                .frame(width: 48, alignment: .leading)
             Slider(value: Binding(
-                get: { displayed[keyPath: key] },
+                get: { activeBand == label ? (dragPosition ?? displayed[keyPath: key]) : displayed[keyPath: key] },
                 set: { value in
-                    adjustment.updateBand(key, value: value, requested: requested, commit: commit)
+                    if activeBand == label { dragPosition = value }
+                    adjustment.updateBand(key, value: AudioSliderPosition.quantized(value, in: range),
+                                          requested: requested, commit: commit)
                 }
-            ), in: range, step: 1) {
+            ), in: range) {
                 Text(label)
-            } minimumValueLabel: {
-                Text(AudioEqualizerPresentation.decibels(range.lowerBound))
-            } maximumValueLabel: {
-                Text(AudioEqualizerPresentation.decibels(range.upperBound))
-            } onEditingChanged: {
-                adjustment.editingChanged($0, commit: commit)
+            } onEditingChanged: { editing in
+                activeBand = editing ? label : nil
+                dragPosition = editing ? displayed[keyPath: key] : nil
+                adjustment.editingChanged(editing) { value in
+                    if value != requested { commit(value) }
+                }
             }
+            .labelsHidden()
             .accessibilityLabel("\(outputLabel), EQ \(label), desibel")
             .accessibilityValue(AudioEqualizerPresentation.decibels(displayed[keyPath: key]))
             .accessibilityIdentifier("\(identifier)\(label)Slider")
-            .help("1 dB adım. Sürüklemeyi bıraktığınızda uygulanır; çalarken kısa bir ses kesintisi olur.")
+            .help("1 dB adım; aralık \(AudioEqualizerPresentation.decibels(range.lowerBound)) ile \(AudioEqualizerPresentation.decibels(range.upperBound)). Sürüklemeyi bıraktığınızda uygulanır; çalarken kısa bir ses kesintisi olur.")
+            Text(AudioEqualizerPresentation.decibels(displayed[keyPath: key]))
+                .monospacedDigit()
+                .frame(width: 55, alignment: .trailing)
         }
     }
 }

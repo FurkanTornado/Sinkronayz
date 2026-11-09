@@ -9,6 +9,7 @@
 #define HALF (TAPS / 2)
 #define EQ_BANDS 3
 #define EQ_CHANNELS 2
+#define LOWPASS_SECTIONS 2
 
 typedef struct {
     double b0, b1, b2, a1, a2;
@@ -18,6 +19,10 @@ typedef struct {
     PCMEqualizerSettings settings;
     PCMEqualizerBiquad filters[EQ_BANDS][EQ_CHANNELS];
 } PCMEqualizer;
+typedef struct {
+    PCMLowPassSettings settings;
+    PCMEqualizerBiquad filters[LOWPASS_SECTIONS][EQ_CHANNELS];
+} PCMLowPass;
 
 typedef struct {
     struct PCMBridge *bridge;
@@ -29,6 +34,7 @@ typedef struct {
     double position, ratio, filteredError;
     float *kernel;
     PCMEqualizer equalizer;
+    PCMLowPass lowPass;
     // Published oldest frame still needed by this consumer, including FIR history.
     _Atomic uint64_t read;
     _Atomic uint64_t callbacks, rendered, nonSilent;
@@ -193,6 +199,73 @@ bool PCMBridgeConfigureEqualizer(PCMBridge *b, uint32_t outputIndex,
     return true;
 }
 
+// RBJ low-pass sections with Q values for a fourth-order Butterworth response.
+// Coefficients use each destination's actual sample rate, not the source rate.
+static bool designLowPassBiquad(PCMEqualizerBiquad *filter, double rate, double cutoff, double q) {
+    if (!validRate(rate) || !isfinite(cutoff) || cutoff <= 0 || cutoff >= rate * 0.5) return false;
+    double omega = 2.0 * M_PI * cutoff / rate;
+    double sine = sin(omega), cosine = cos(omega), alpha = sine / (2.0 * q);
+    // This form avoids cancellation of 1 - cos(omega) at low normalized cutoffs.
+    double halfSine = sin(omega * 0.5), numerator = halfSine * halfSine;
+    double a0 = 1.0 + alpha;
+    if (!isfinite(a0) || a0 <= 0) return false;
+    *filter = (PCMEqualizerBiquad){.b0 = numerator / a0, .b1 = 2.0 * numerator / a0,
+        .b2 = numerator / a0, .a1 = -2.0 * cosine / a0, .a2 = (1.0 - alpha) / a0};
+    // Strict second-order Schur stability, in addition to finite coefficients.
+    return isfinite(filter->b0) && isfinite(filter->b1) && isfinite(filter->b2) &&
+        isfinite(filter->a1) && isfinite(filter->a2) && fabs(filter->a2) < 1.0 &&
+        1.0 + filter->a1 + filter->a2 > 0 && 1.0 - filter->a1 + filter->a2 > 0;
+}
+
+bool PCMBridgeConfigureLowPass(PCMBridge *b, uint32_t outputIndex, PCMLowPassSettings settings) {
+    if (!b || outputIndex >= 2 || !isfinite(settings.cutoffHz) ||
+        settings.cutoffHz < PCMLowPassMinimumCutoffHz || settings.cutoffHz > PCMLowPassMaximumCutoffHz ||
+        fmod(settings.cutoffHz - PCMLowPassMinimumCutoffHz, PCMLowPassCutoffStepHz) != 0) return false;
+    PCMOutput *output = &b->outputs[outputIndex];
+    PCMLowPass prepared = {.settings = settings};
+    const double q[LOWPASS_SECTIONS] = {0.541196100146197, 1.306562964876377};
+    for (unsigned section = 0; section < LOWPASS_SECTIONS; ++section) {
+        if (!designLowPassBiquad(&prepared.filters[section][0], output->left.format.mSampleRate,
+                                 settings.cutoffHz, q[section])) return false;
+        prepared.filters[section][1] = prepared.filters[section][0];
+    }
+    output->lowPass = prepared;
+    return true;
+}
+
+bool PCMBridgeGetLowPassSettings(const PCMBridge *b, uint32_t outputIndex, PCMLowPassSettings *settings) {
+    if (!b || outputIndex >= 2 || !settings) return false;
+    *settings = b->outputs[outputIndex].lowPass.settings;
+    return true;
+}
+
+static void clearLowPassChannel(PCMLowPass *lowPass, unsigned channel) {
+    for (unsigned section = 0; section < LOWPASS_SECTIONS; ++section) {
+        lowPass->filters[section][channel].z1 = 0;
+        lowPass->filters[section][channel].z2 = 0;
+    }
+}
+
+static float processLowPassSample(PCMLowPass *lowPass, unsigned channel, float input) {
+    if (!isfinite(input)) { clearLowPassChannel(lowPass, channel); return 0; }
+    double value = fmax(-1.0, fmin(1.0, input));
+    for (unsigned section = 0; section < LOWPASS_SECTIONS; ++section) {
+        PCMEqualizerBiquad *filter = &lowPass->filters[section][channel];
+        double output = filter->b0 * value + filter->z1;
+        double z1 = filter->b1 * value - filter->a1 * output + filter->z2;
+        double z2 = filter->b2 * value - filter->a2 * output;
+        if (!isfinite(output) || !isfinite(z1) || !isfinite(z2)) {
+            clearLowPassChannel(lowPass, channel);
+            return 0;
+        }
+        // Flush inaudible near-zero history to avoid prolonged denormal arithmetic.
+        filter->z1 = fabs(z1) < 1e-24 ? 0 : z1;
+        filter->z2 = fabs(z2) < 1e-24 ? 0 : z2;
+        value = output;
+    }
+    return (float)fmax(-1.0, fmin(1.0, value));
+}
+
 static bool equalizerHasGain(const PCMEqualizer *equalizer) {
     return equalizer->settings.enabled &&
         (equalizer->settings.bassDB != 0 || equalizer->settings.midDB != 0 ||
@@ -256,6 +329,7 @@ PCMBridge *PCMBridgeCreate(PCMChannel li, PCMChannel ri,
         PCMOutput *o = &b->outputs[i];
         o->bridge = b; o->left = i ? sl : fl; o->right = i ? sr : fr; o->mono = i ? sm : fm;
         o->position = HALF; o->ratio = b->sourceRate / o->left.format.mSampleRate;
+        o->lowPass.settings = (PCMLowPassSettings){false, PCMLowPassDefaultCutoffHz};
         atomic_init(&o->read, 0); atomic_init(&o->callbacks, 0);
         atomic_init(&o->rendered, 0); atomic_init(&o->nonSilent, 0);
         o->kernel = calloc((PHASES + 1) * TAPS, sizeof(float));
@@ -287,6 +361,8 @@ void PCMBridgeReset(PCMBridge *b) {
         PCMOutput *o = &b->outputs[i];
         o->position = HALF; o->filteredError = 0; o->primed = false;
         clearEqualizerState(&o->equalizer);
+        for (unsigned channel = 0; channel < EQ_CHANNELS; ++channel)
+            clearLowPassChannel(&o->lowPass, channel);
         atomic_store(&o->read, 0); atomic_store(&o->callbacks, 0);
         atomic_store(&o->rendered, 0); atomic_store(&o->nonSilent, 0);
     }
@@ -418,6 +494,7 @@ OSStatus PCMBridgeOutputIOProc(AudioDeviceID device, const AudioTimeStamp *now,
     uint32_t rendered = 0;
     uint64_t nonSilent = 0;
     bool applyEqualizer = equalizerHasGain(&o->equalizer);
+    bool applyLowPass = o->lowPass.settings.enabled;
     for (; rendered < n; ++rendered) {
         double sourcePosition = o->position - o->delayFrames;
         if (sourcePosition < HALF) {
@@ -441,6 +518,10 @@ OSStatus PCMBridgeOutputIOProc(AudioDeviceID device, const AudioTimeStamp *now,
         if (applyEqualizer) {
             outputLeft = processEqualizerSample(&o->equalizer, 0, outputLeft);
             outputRight = processEqualizerSample(&o->equalizer, 1, outputRight);
+        }
+        if (applyLowPass) {
+            outputLeft = processLowPassSample(&o->lowPass, 0, outputLeft);
+            outputRight = processLowPassSample(&o->lowPass, 1, outputRight);
         }
         if (o->mono) writeSample(output, o->left, rendered, (outputLeft + outputRight) * 0.5f);
         else { writeSample(output, o->left, rendered, outputLeft); writeSample(output, o->right, rendered, outputRight); }

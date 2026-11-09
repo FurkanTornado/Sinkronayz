@@ -7,10 +7,15 @@ struct SinkronayzApp: App {
 
     var body: some Scene {
         Window("Sinkronayz", id: "main") {
-            ContentView(engine: appDelegate.engine)
+            if #available(macOS 15.0, *) {
+                ContentView(engine: appDelegate.engine)
+                    .windowFullScreenBehavior(.disabled)
+            } else {
+                ContentView(engine: appDelegate.engine)
+            }
         }
-        .defaultSize(width: 540, height: 670)
-        .windowResizability(.contentMinSize)
+        .defaultSize(width: 660, height: 810)
+        .windowResizability(.contentSize)
     }
 }
 

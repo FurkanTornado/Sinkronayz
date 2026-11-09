@@ -397,6 +397,8 @@ static void concurrentWrap(bool delayed) {
     PCMBridge *b=bridge(48000,48000,96000); assert(b); fill(b,11,0.25f,-0.5f);
     assert(PCMBridgeConfigureEqualizer(b,0,(PCMEqualizerSettings){true,3,0,0}));
     assert(PCMBridgeConfigureEqualizer(b,1,(PCMEqualizerSettings){true,0,-2,1}));
+    assert(PCMBridgeConfigureLowPass(b,0,(PCMLowPassSettings){true,150}));
+    assert(PCMBridgeConfigureLowPass(b,1,(PCMLowPassSettings){true,400}));
     if (delayed) { assert(PCMBridgeConfigureDelays(b,1000,160)); fill(b,11,0.25f,-0.5f); }
     TestBarrier barrier={0}; pthread_t threads[3]; ThreadContext contexts[3];
     for(unsigned j=0;j<3;++j) { contexts[j]=(ThreadContext){b,&barrier,j}; assert(!pthread_create(&threads[j],NULL,threadRun,&contexts[j])); }
@@ -632,6 +634,245 @@ static void equalizerOtherRates(void) {
     PCMBridgeDestroy(b);
 }
 
+
+static void lowPassConfigurationAndTransparency(void) {
+    PCMBridge *reference=bridge(48000,44100,96000), *candidate=bridge(48000,44100,96000);
+    assert(reference && candidate);
+    PCMLowPassSettings state={true,999};
+    for(unsigned index=0;index<2;++index) {
+        assert(PCMBridgeGetLowPassSettings(candidate,index,&state));
+        assert(!state.enabled && state.cutoffHz==150);
+        for(unsigned hz=60;hz<=400;hz+=5)
+            assert(PCMBridgeConfigureLowPass(candidate,index,(PCMLowPassSettings){false,hz}));
+        assert(PCMBridgeConfigureLowPass(candidate,index,(PCMLowPassSettings){false,150}));
+        double invalid[]={59,401,61,62.5,149.999999,NAN,INFINITY,-INFINITY};
+        for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {
+            assert(!PCMBridgeConfigureLowPass(candidate,index,(PCMLowPassSettings){true,invalid[i]}));
+            assert(!PCMBridgeConfigureLowPass(candidate,index,(PCMLowPassSettings){false,invalid[i]}));
+            assert(PCMBridgeGetLowPassSettings(candidate,index,&state));
+            assert(!state.enabled && state.cutoffHz==150);
+        }
+    }
+    state=(PCMLowPassSettings){true,99};
+    assert(!PCMBridgeGetLowPassSettings(candidate,2,&state) && state.enabled && state.cutoffHz==99);
+    assert(!PCMBridgeGetLowPassSettings(NULL,0,&state) && !PCMBridgeGetLowPassSettings(candidate,0,NULL));
+    assert(!PCMBridgeConfigureLowPass(NULL,0,(PCMLowPassSettings){true,150}));
+    assert(!PCMBridgeConfigureLowPass(candidate,2,(PCMLowPassSettings){true,150}));
+    // EQ on and off both remain bit-identical with disabled LP, including out-of-range float PCM.
+    assert(PCMBridgeConfigureEqualizer(reference,1,(PCMEqualizerSettings){true,3,-2,1}));
+    assert(PCMBridgeConfigureEqualizer(candidate,1,(PCMEqualizerSettings){true,3,-2,1}));
+    float inputSamples[1024], a[1024], z[1024];
+    AudioBufferList input={1,{{2,sizeof(inputSamples),inputSamples}}};
+    AudioBufferList out={1,{{2,sizeof(a),a}}};
+    for(unsigned block=0;block<70;++block) {
+        for(unsigned j=0;j<512;++j) {
+            double t=(block*512+j)/48000.0;
+            inputSamples[2*j]=(float)(1.3*sin(2*M_PI*200*t));
+            inputSamples[2*j+1]=(float)(0.4*cos(2*M_PI*600*t));
+        }
+        capture(reference,&input); capture(candidate,&input);
+        for(unsigned index=0;index<2;++index) {
+            out.mBuffers[0].mData=a; render(reference,index,&out);
+            out.mBuffers[0].mData=z; render(candidate,index,&out);
+            assert(!memcmp(a,z,sizeof(a)));
+        }
+    }
+    PCMBridgeDestroy(reference); PCMBridgeDestroy(candidate);
+}
+
+// Compare two outputs fed from the same source/timeline so SRC and oscillator
+// effects cancel in the RMS ratio. The second output always bypasses low-pass.
+static double lowPassToneRatio(double rate, double cutoff, double frequency, PCMEqualizerSettings eq) {
+    PCMBridge *b=sourceBridge(rate,rate,rate,96000); assert(b);
+    assert(PCMBridgeConfigureLowPass(b,0,(PCMLowPassSettings){true,cutoff}));
+    assert(PCMBridgeConfigureEqualizer(b,0,eq) && PCMBridgeConfigureEqualizer(b,1,eq));
+    float samples[1024], filtered[1024], reference[1024];
+    AudioBufferList input={1,{{2,sizeof(samples),samples}}}, out={1,{{2,sizeof(filtered),filtered}}};
+    double filteredEnergy=0, referenceEnergy=0;
+    for(unsigned block=0;block<90;++block) {
+        for(unsigned j=0;j<512;++j) {
+            double phase=2*M_PI*frequency*(block*512+j)/rate;
+            samples[2*j]=(float)(0.15*sin(phase)); samples[2*j+1]=(float)(0.08*cos(phase));
+        }
+        capture(b,&input);
+        out.mBuffers[0].mData=filtered; render(b,0,&out);
+        out.mBuffers[0].mData=reference; render(b,1,&out);
+        if(block>=40) for(unsigned j=0;j<512;++j) {
+            assert(isfinite(filtered[2*j]) && isfinite(filtered[2*j+1]));
+            filteredEnergy+=(double)filtered[2*j]*filtered[2*j];
+            referenceEnergy+=(double)reference[2*j]*reference[2*j];
+        }
+    }
+    PCMBridgeStats stats=PCMBridgeGetStats(b);
+    assert(!stats.underrunFrames && !stats.overflowFrames && !stats.invalidBuffers);
+    PCMBridgeDestroy(b);
+    return sqrt(filteredEnergy/referenceEnergy);
+}
+
+static void lowPassFrequencyResponse(void) {
+    const double rates[]={44100,48000};
+    PCMEqualizerSettings bypass={false,0,0,0}, flat={true,0,0,0};
+    for(unsigned r=0;r<2;++r) {
+        double below=lowPassToneRatio(rates[r],150,50,bypass);
+        double near=lowPassToneRatio(rates[r],150,150,bypass);
+        double twice=lowPassToneRatio(rates[r],150,300,bypass);
+        double four=lowPassToneRatio(rates[r],150,600,bypass);
+        assert(below>0.99 && below<1.01);
+        assert(near>0.69 && near<0.73);
+        assert(twice>0.058 && twice<0.067 && four>0.003 && four<0.0045);
+        assert(twice/four>14 && twice/four<18); // ~24 dB/octave in stopband.
+        assert(lowPassToneRatio(rates[r],150,120,bypass) < 1.01);
+        assert(lowPassToneRatio(rates[r],150,135,bypass) < 1.01);
+        assert(fabs(lowPassToneRatio(rates[r],150,150,flat)-near)<0.005);
+        assert(fabs(lowPassToneRatio(rates[r],150,150,(PCMEqualizerSettings){true,3,-2,1})-near)<0.01);
+        printf("Low-pass %.0f Hz output: 50/150/300/600 Hz RMS ratios %.6f %.6f %.6f %.6f\n",
+               rates[r],below,near,twice,four);
+    }
+    // No passband resonance, including near both configured limits.
+    for(unsigned hz=60;hz<=400;hz+=340) {
+        double low=lowPassToneRatio(48000,hz,hz/2.0,bypass);
+        double corner=lowPassToneRatio(48000,hz,hz,bypass);
+        assert(low>0.97 && low<1.01 && corner>0.69 && corner<0.73);
+    }
+}
+
+static void lowPassStateAndIsolation(void) {
+    PCMBridge *b=bridge(48000,48000,96000), *reference=bridge(48000,48000,96000);
+    assert(b && reference);
+    for(unsigned i=0;i<2;++i) {
+        assert(PCMBridgeConfigureLowPass(b,i,(PCMLowPassSettings){true,i?400:150}));
+        assert(PCMBridgeConfigureLowPass(reference,i,(PCMLowPassSettings){true,i?400:150}));
+    }
+    float samples[1024], a[1024], z[1024];
+    AudioBufferList input={1,{{2,sizeof(samples),samples}}}, out={1,{{2,sizeof(a),a}}};
+    for(unsigned block=0;block<60;++block) {
+        for(unsigned j=0;j<512;++j) {
+            double t=(block*512+j)/48000.0;
+            samples[2*j]=(float)(0.2*sin(2*M_PI*150*t)); samples[2*j+1]=0;
+        }
+        capture(b,&input); capture(reference,&input);
+        if(block==30) {
+            assert(!PCMBridgeConfigureLowPass(b,0,(PCMLowPassSettings){true,151}));
+            assert(!PCMBridgeConfigureLowPass(b,1,(PCMLowPassSettings){true,NAN}));
+        }
+        for(unsigned index=0;index<2;++index) {
+            out.mBuffers[0].mData=a; render(b,index,&out);
+            out.mBuffers[0].mData=z; render(reference,index,&out);
+            assert(!memcmp(a,z,sizeof(a))); // Invalid config leaves live histories untouched.
+            for(unsigned j=0;j<512;++j) assert(a[2*j+1]==0); // No left-to-right state leakage.
+        }
+    }
+    PCMBridgeReset(b); PCMBridgeReset(reference);
+    PCMLowPassSettings state;
+    assert(PCMBridgeGetLowPassSettings(b,0,&state) && state.enabled && state.cutoffHz==150);
+    assert(PCMBridgeGetLowPassSettings(b,1,&state) && state.enabled && state.cutoffHz==400);
+    // A reset must clear old history: compare to a freshly configured bridge.
+    PCMBridgeDestroy(reference); reference=bridge(48000,48000,96000); assert(reference);
+    assert(PCMBridgeConfigureLowPass(reference,0,(PCMLowPassSettings){true,150}));
+    assert(PCMBridgeConfigureLowPass(reference,1,(PCMLowPassSettings){true,400}));
+    for(unsigned block=0;block<30;++block) {
+        for(unsigned j=0;j<512;++j) {
+            samples[2*j]=block==12 && j==50 ? 0.5f : 0;
+            samples[2*j+1]=block==12 && j==100 ? -0.5f : 0;
+        }
+        capture(b,&input); capture(reference,&input);
+        for(unsigned index=0;index<2;++index) {
+            out.mBuffers[0].mData=a; render(b,index,&out);
+            out.mBuffers[0].mData=z; render(reference,index,&out);
+            assert(!memcmp(a,z,sizeof(a)));
+        }
+    }
+    PCMBridgeDestroy(b); PCMBridgeDestroy(reference);
+}
+
+static void lowPassSecondOutputOnly(void) {
+    PCMBridge *b=bridge(48000,48000,96000), *reference=bridge(48000,48000,96000);
+    assert(b && reference && PCMBridgeConfigureLowPass(b,1,(PCMLowPassSettings){true,150}));
+    float samples[1024], first[1024], other[1024], second[1024];
+    AudioBufferList input={1,{{2,sizeof(samples),samples}}}, out={1,{{2,sizeof(first),first}}};
+    double firstEnergy=0, secondEnergy=0;
+    for(unsigned block=0;block<60;++block) {
+        for(unsigned j=0;j<512;++j) {
+            float v=(float)(0.2*sin(2*M_PI*1000*(block*512+j)/48000.0));
+            samples[2*j]=v; samples[2*j+1]=-v;
+        }
+        capture(b,&input); capture(reference,&input);
+        out.mBuffers[0].mData=first; render(b,0,&out);
+        out.mBuffers[0].mData=other; render(reference,0,&out);
+        assert(!memcmp(first,other,sizeof(first)));
+        out.mBuffers[0].mData=second; render(b,1,&out);
+        if(block>=30) for(unsigned j=0;j<512;++j) {
+            firstEnergy+=(double)first[2*j]*first[2*j];
+            secondEnergy+=(double)second[2*j]*second[2*j];
+        }
+    }
+    assert(secondEnergy < firstEnergy*0.00001);
+    PCMBridgeDestroy(b); PCMBridgeDestroy(reference);
+}
+
+static void lowPassImpulseNoAddedBuffering(void) {
+    PCMBridge *b=bridge(48000,48000,96000); assert(b);
+    assert(PCMBridgeConfigureLowPass(b,1,(PCMLowPassSettings){true,150}));
+    float impulse[1024]={0}, bypass[1024], filtered[1024]; impulse[400]=0.5f;
+    AudioBufferList input={1,{{2,sizeof(impulse),impulse}}};
+    AudioBufferList out={1,{{2,sizeof(bypass),bypass}}};
+    for(unsigned i=0;i<11;++i) capture(b,&input);
+    out.mBuffers[0].mData=bypass; render(b,0,&out);
+    out.mBuffers[0].mData=filtered; render(b,1,&out);
+    unsigned firstBypass=512,firstFiltered=512;
+    for(unsigned i=0;i<512;++i) {
+        if(firstBypass==512 && bypass[i*2]!=0) firstBypass=i;
+        if(firstFiltered==512 && filtered[i*2]!=0) firstFiltered=i;
+    }
+    assert(firstBypass<512 && firstBypass==firstFiltered);
+    PCMBridgeDestroy(b);
+}
+
+static void lowPassFiniteMonoAndRates(void) {
+    PCMChannel mono={0,0,format(48000,1,false)};
+    PCMBridge *b=PCMBridgeCreate(channel(48000,0),channel(48000,1),mono,mono,true,
+        channel(48000,0),channel(48000,1),false,96000,4800,512); assert(b);
+    assert(PCMBridgeConfigureLowPass(b,0,(PCMLowPassSettings){true,150}));
+    assert(PCMBridgeConfigureLowPass(b,1,(PCMLowPassSettings){true,150}));
+    float samples[1024], monoOut[512], stereo[1024];
+    AudioBufferList input={1,{{2,sizeof(samples),samples}}};
+    AudioBufferList monoList={1,{{1,sizeof(monoOut),monoOut}}};
+    AudioBufferList stereoList={1,{{2,sizeof(stereo),stereo}}};
+    for(unsigned block=0;block<50;++block) {
+        for(unsigned j=0;j<512;++j) {
+            double t=(block*512+j)/48000.0;
+            samples[2*j]=(float)(0.2*sin(2*M_PI*100*t));
+            samples[2*j+1]=(float)(0.15*cos(2*M_PI*300*t));
+        }
+        if(block==20) { samples[8]=NAN; samples[21]=INFINITY; }
+        capture(b,&input); render(b,0,&monoList); render(b,1,&stereoList);
+        for(unsigned j=0;j<512;++j) {
+            assert(isfinite(stereo[2*j]) && isfinite(stereo[2*j+1]) && isfinite(monoOut[j]));
+            assert(monoOut[j]==(stereo[2*j]+stereo[2*j+1])*0.5f);
+        }
+    }
+    PCMBridgeReset(b);
+    for(unsigned block=0;block<20;++block) {
+        for(unsigned j=0;j<512;++j) { samples[2*j]=1e-35f; samples[2*j+1]=0; }
+        capture(b,&input); render(b,0,&monoList); render(b,1,&stereoList);
+        for(unsigned j=0;j<512;++j)
+            assert(isfinite(monoOut[j]) && isfinite(stereo[2*j]) && stereo[2*j+1]==0);
+    }
+    PCMBridgeDestroy(b);
+    // Both ends of the existing supported device-rate range accept valid cutoffs.
+    b=sourceBridge(48000,8000,192000,96000); assert(b);
+    for(unsigned i=0;i<2;++i) for(unsigned hz=60;hz<=400;hz+=5)
+        assert(PCMBridgeConfigureLowPass(b,i,(PCMLowPassSettings){true,hz}));
+    assert(PCMBridgeConfigureLowPass(b,0,(PCMLowPassSettings){true,60}));
+    for(unsigned j=0;j<512;++j) { samples[2*j]=0.1f; samples[2*j+1]=-0.1f; }
+    for(unsigned block=0;block<12;++block) capture(b,&input);
+    render(b,0,&stereoList);
+    for(unsigned j=0;j<1024;++j) assert(isfinite(stereo[j]));
+    render(b,1,&stereoList);
+    for(unsigned j=0;j<1024;++j) assert(isfinite(stereo[j]));
+    PCMBridgeDestroy(b);
+}
+
 int main(void) {
     mappingAndSafety(); sharedTimelineImpulse(); gatedCallbackLifetime(); concurrentWrap(false); concurrentWrap(true);
     delayConversionAndCapacity(); delayResetAndPriming(); delayedStarvationAndOverflow();
@@ -646,5 +887,8 @@ int main(void) {
     assert(fabs(simulate(1000,96000,-1000,3)-sqrt(0.125))<0.002);
     equalizerBypassFlatAndValidation(); equalizerFrequencyResponse(); equalizerOutputAndStereoIsolation();
     equalizerLatencyHeadroomAndFiniteSafety(); equalizerOtherRates();
+    lowPassConfigurationAndTransparency(); lowPassFrequencyResponse();
+    lowPassStateAndIsolation(); lowPassSecondOutputOnly();
+    lowPassImpulseNoAddedBuffering(); lowPassFiniteMonoAndRates();
     printf("PCMBridgeTests: PASS (PCM delay/SRC/drift regressions; EQ bypass/flat, 3-band boost/cut, output/stereo isolation, reset, 8/44.1/48/192 kHz, clipping and finite safety; SRC RMS pass=%f stop=%f upper=%f)\n",pass,stop,upper);
 }

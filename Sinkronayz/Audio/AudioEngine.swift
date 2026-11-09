@@ -100,10 +100,58 @@ struct AppliedAudioEqualizers: Equatable, Sendable {
     let secondOutput: AudioDeviceID
 }
 
+// Values belong to output slots for this session, independent of device profiles.
+struct AudioLowPassSettings: Equatable, Sendable {
+    var enabled = false
+    var cutoffHz: Double = Double(PCMLowPassDefaultCutoffHz)
+
+    func validate() throws {
+        let minimum = Double(PCMLowPassMinimumCutoffHz)
+        let maximum = Double(PCMLowPassMaximumCutoffHz)
+        guard cutoffHz.isFinite, (minimum...maximum).contains(cutoffHz),
+              cutoffHz.rounded() == cutoffHz,
+              (Int(cutoffHz) - Int(PCMLowPassMinimumCutoffHz)) % Int(PCMLowPassCutoffStepHz) == 0 else {
+            throw AudioPathError.unsupported("Low-pass frekansı 60–400 Hz arasında 5 Hz adımlı sonlu bir değer olmalı.")
+        }
+    }
+
+    fileprivate var pcmSettings: PCMLowPassSettings {
+        PCMLowPassSettings(enabled: enabled, cutoffHz: cutoffHz)
+    }
+}
+
+struct AudioOutputLowPassFilters: Equatable, Sendable {
+    var first = AudioLowPassSettings()
+    var second = AudioLowPassSettings()
+
+    func validate() throws {
+        try first.validate()
+        try second.validate()
+    }
+
+    // Exclusive ownership of the fresh bridge, before any IOProc exists.
+    func configure(_ bridge: OpaquePointer, firstOutput: AudioDeviceID,
+                   secondOutput: AudioDeviceID) throws -> AppliedAudioLowPassFilters {
+        try validate()
+        guard PCMBridgeConfigureLowPass(bridge, 0, first.pcmSettings),
+              PCMBridgeConfigureLowPass(bridge, 1, second.pcmSettings) else {
+            throw AudioPathError.unsupported("Fiziksel çıkışların low-pass yapılandırması hazırlanamadı.")
+        }
+        return AppliedAudioLowPassFilters(requested: self, firstOutput: firstOutput, secondOutput: secondOutput)
+    }
+}
+
+struct AppliedAudioLowPassFilters: Equatable, Sendable {
+    let requested: AudioOutputLowPassFilters
+    let firstOutput: AudioDeviceID
+    let secondOutput: AudioDeviceID
+}
+
 struct AudioSessionConfiguration: Sendable {
     let description: String
     let delays: AppliedAudioDelays
     let equalizers: AppliedAudioEqualizers
+    let lowPassFilters: AppliedAudioLowPassFilters
 }
 
 @MainActor
@@ -129,6 +177,8 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var appliedDelays: AppliedAudioDelays?
     @Published private(set) var requestedEqualizers = AudioOutputEqualizers()
     @Published private(set) var appliedEqualizers: AppliedAudioEqualizers?
+    @Published private(set) var requestedLowPassFilters = AudioOutputLowPassFilters()
+    @Published private(set) var appliedLowPassFilters: AppliedAudioLowPassFilters?
     private let worker: AudioEngineWorker
     private var generation = 0
     private var outputs: (first: AudioDeviceID, second: AudioDeviceID)?
@@ -187,6 +237,21 @@ final class AudioEngine: ObservableObject {
         if state == .running { stop(finalError: nil, restart: true) }
     }
 
+    func setFirstLowPass(_ settings: AudioLowPassSettings) throws {
+        try setLowPassFilters(AudioOutputLowPassFilters(first: settings, second: requestedLowPassFilters.second))
+    }
+
+    func setSecondLowPass(_ settings: AudioLowPassSettings) throws {
+        try setLowPassFilters(AudioOutputLowPassFilters(first: requestedLowPassFilters.first, second: settings))
+    }
+
+    func setLowPassFilters(_ settings: AudioOutputLowPassFilters) throws {
+        try settings.validate()
+        guard settings != requestedLowPassFilters else { return }
+        requestedLowPassFilters = settings
+        if state == .running { stop(finalError: nil, restart: true) }
+    }
+
     private func beginStart(firstOutput: AudioDeviceID, secondOutput: AudioDeviceID) {
         generation += 1
         let token = generation
@@ -194,24 +259,28 @@ final class AudioEngine: ObservableObject {
         configuration = ""
         appliedDelays = nil
         appliedEqualizers = nil
+        appliedLowPassFilters = nil
         worker.start(firstOutput: firstOutput, secondOutput: secondOutput, delays: requestedDelays,
-                     equalizers: requestedEqualizers) { [weak self] result in
+                     equalizers: requestedEqualizers, lowPassFilters: requestedLowPassFilters) { [weak self] result in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
                 switch result {
                 case let .success(configuration):
                     // A queued failure may reach MainActor before the start result.
                     guard self.state == .starting else { return }
+                    if self.requestedDelays != configuration.delays.requested ||
+                        self.requestedEqualizers != configuration.equalizers.requested ||
+                        self.requestedLowPassFilters != configuration.lowPassFilters.requested {
+                        self.stop(finalError: nil, restart: true)
+                        return
+                    }
                     self.configuration = configuration.description
                     self.appliedDelays = configuration.delays
                     self.appliedEqualizers = configuration.equalizers
+                    self.appliedLowPassFilters = configuration.lowPassFilters
                     self.state = .running
-                    if self.requestedDelays != configuration.delays.requested ||
-                        self.requestedEqualizers != configuration.equalizers.requested {
-                        self.stop(finalError: nil, restart: true)
-                    }
                 case let .failure(error):
-                    self.configuration = ""; self.appliedDelays = nil; self.appliedEqualizers = nil
+                    self.configuration = ""; self.appliedDelays = nil; self.appliedEqualizers = nil; self.appliedLowPassFilters = nil
                     self.state = .failed(error.localizedDescription)
                 }
             }
@@ -242,6 +311,7 @@ final class AudioEngine: ObservableObject {
         state = .stopping
         appliedDelays = nil
         appliedEqualizers = nil
+        appliedLowPassFilters = nil
         configuration = ""
         worker.stop { [weak self] errors in
             Task { @MainActor [weak self] in
@@ -264,7 +334,7 @@ final class AudioEngine: ObservableObject {
     func shutdown() {
         generation += 1; restartAfterStop = false; stopError = nil
         let errors = worker.shutdown()
-        outputs = nil; appliedDelays = nil; appliedEqualizers = nil; configuration = ""
+        outputs = nil; appliedDelays = nil; appliedEqualizers = nil; appliedLowPassFilters = nil; configuration = ""
         state = errors.isEmpty ? .ready : .failed(errors.joined(separator: "; "))
     }
 }
@@ -273,9 +343,10 @@ protocol AudioSessionLifecycle: AnyObject, Sendable {
     var configuration: String { get }
     var appliedDelays: AppliedAudioDelays? { get }
     var appliedEqualizers: AppliedAudioEqualizers? { get }
+    var appliedLowPassFilters: AppliedAudioLowPassFilters? { get }
     var hasResources: Bool { get }
     func start(firstOutput: AudioDeviceID, secondOutput: AudioDeviceID, delays: AudioDelaySettings,
-               equalizers: AudioOutputEqualizers) throws
+               equalizers: AudioOutputEqualizers, lowPassFilters: AudioOutputLowPassFilters) throws
     @discardableResult func stop() -> [String]
 }
 
@@ -307,6 +378,7 @@ final class AudioEngineWorker: @unchecked Sendable {
     func start(firstOutput: AudioDeviceID, secondOutput: AudioDeviceID,
                delays: AudioDelaySettings = AudioDelaySettings(),
                equalizers: AudioOutputEqualizers = AudioOutputEqualizers(),
+               lowPassFilters: AudioOutputLowPassFilters = AudioOutputLowPassFilters(),
                completion: @escaping @Sendable (Result<AudioSessionConfiguration, Error>) -> Void) {
         queue.async { [self] in
             let cleanup = cleanupSession()
@@ -328,11 +400,13 @@ final class AudioEngineWorker: @unchecked Sendable {
             do {
                 try delays.validate()
                 try equalizers.validate()
-                try newSession.start(firstOutput: firstOutput, secondOutput: secondOutput, delays: delays, equalizers: equalizers)
-                guard let applied = newSession.appliedDelays, let appliedEQ = newSession.appliedEqualizers else {
-                    throw AudioPathError.unsupported("Etkin gecikme/EQ yapılandırması doğrulanamadı.")
+                try lowPassFilters.validate()
+                try newSession.start(firstOutput: firstOutput, secondOutput: secondOutput, delays: delays, equalizers: equalizers, lowPassFilters: lowPassFilters)
+                guard let applied = newSession.appliedDelays, let appliedEQ = newSession.appliedEqualizers,
+                      let appliedLowPass = newSession.appliedLowPassFilters else {
+                    throw AudioPathError.unsupported("Etkin gecikme/EQ/low-pass yapılandırması doğrulanamadı.")
                 }
-                completion(.success(AudioSessionConfiguration(description: newSession.configuration, delays: applied, equalizers: appliedEQ)))
+                completion(.success(AudioSessionConfiguration(description: newSession.configuration, delays: applied, equalizers: appliedEQ, lowPassFilters: appliedLowPass)))
             } catch {
                 let errors = cleanupSession()
                 completion(.failure(AudioPathError.unsupported(([error.localizedDescription] + errors).joined(separator: "; "))))

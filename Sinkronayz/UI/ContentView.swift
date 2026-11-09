@@ -10,6 +10,8 @@ struct ContentView: View {
     @StateObject private var secondDelayAdjustment = AudioDelayAdjustment()
     @StateObject private var firstEqualizerAdjustment = AudioEqualizerAdjustment()
     @StateObject private var secondEqualizerAdjustment = AudioEqualizerAdjustment()
+    @StateObject private var firstLowPassAdjustment = AudioLowPassAdjustment()
+    @StateObject private var secondLowPassAdjustment = AudioLowPassAdjustment()
     @State private var controlError: String?
 
     private var hasTwoDistinctAvailableOutputs: Bool {
@@ -23,7 +25,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Çift ses çıkışı")
                             .font(.title2.weight(.semibold))
@@ -47,6 +49,7 @@ struct ContentView: View {
                     outputControls("Birinci çıkış", identifier: "first", selection: $selectedFirstOutputID,
                                    otherOutput: selectedSecondOutputID, adjustment: firstDelayAdjustment,
                                    requested: engine.requestedDelays.firstMilliseconds,
+                                   currentRequested: { engine.requestedDelays.firstMilliseconds },
                                    applied: engine.appliedDelays.flatMap {
                                        $0.firstOutput == selectedFirstOutputID ? $0.firstMilliseconds : nil
                                    }, commit: setFirstDelay,
@@ -54,11 +57,15 @@ struct ContentView: View {
                                    requestedEQ: engine.requestedEqualizers.first,
                                    appliedEQ: AudioEqualizerPresentation.applied(engine.appliedEqualizers, first: true,
                                                                                selectedOutput: selectedFirstOutputID),
-                                   commitEQ: setFirstEqualizer, resetEQ: resetFirstEqualizer)
+                                   commitEQ: setFirstEqualizer, resetEQ: resetFirstEqualizer,
+                                   lowPassAdjustment: firstLowPassAdjustment, requestedLowPass: engine.requestedLowPassFilters.first,
+                                   appliedLowPass: AudioLowPassPresentation.applied(engine.appliedLowPassFilters, first: true, selectedOutput: selectedFirstOutputID),
+                                   commitLowPass: setFirstLowPass)
 
                     outputControls("İkinci çıkış", identifier: "second", selection: $selectedSecondOutputID,
                                    otherOutput: selectedFirstOutputID, adjustment: secondDelayAdjustment,
                                    requested: engine.requestedDelays.secondMilliseconds,
+                                   currentRequested: { engine.requestedDelays.secondMilliseconds },
                                    applied: engine.appliedDelays.flatMap {
                                        $0.secondOutput == selectedSecondOutputID ? $0.secondMilliseconds : nil
                                    }, commit: setSecondDelay,
@@ -66,14 +73,17 @@ struct ContentView: View {
                                    requestedEQ: engine.requestedEqualizers.second,
                                    appliedEQ: AudioEqualizerPresentation.applied(engine.appliedEqualizers, first: false,
                                                                                selectedOutput: selectedSecondOutputID),
-                                   commitEQ: setSecondEqualizer, resetEQ: resetSecondEqualizer)
+                                   commitEQ: setSecondEqualizer, resetEQ: resetSecondEqualizer,
+                                   lowPassAdjustment: secondLowPassAdjustment, requestedLowPass: engine.requestedLowPassFilters.second,
+                                   appliedLowPass: AudioLowPassPresentation.applied(engine.appliedLowPassFilters, first: false, selectedOutput: selectedSecondOutputID),
+                                   commitLowPass: setSecondLowPass)
 
-                    Text("Gecikme ve EQ ayarları çıkış yuvalarında korunur; aygıt değişince o yuvada kalır. Çalarken aygıt değiştirmek için önce Durdur'a basın. Ayarlar kısa bir ses kesintisiyle uygulanır.")
+                    Text("Ayarlar çıkış yuvasında korunur. Çalarken aygıt değiştirmek için önce durdurun; ayar değişiklikleri kısa bir ses kesintisiyle uygulanır.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("Yüksek EQ artırımları ses bozulmasına (clipping) yol açabilir.")
+                    Text("EQ kapalıyken bant ayarları korunur. Yüksek artırımlar ses bozulmasına (clipping) yol açabilir.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -96,8 +106,9 @@ struct ContentView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .frame(maxWidth: 620, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
             Divider()
             VStack(alignment: .leading, spacing: 12) {
@@ -123,6 +134,7 @@ struct ContentView: View {
                         firstDelayAdjustment.commit(setFirstDelay)
                         secondDelayAdjustment.commit(setSecondDelay)
                         commitEqualizerPreviews()
+                        commitLowPassPreviews()
                         engine.start(firstOutput: selectedFirstOutputID, secondOutput: selectedSecondOutputID)
                     }
                     .disabled(!hasTwoDistinctAvailableOutputs || !engine.canStart)
@@ -132,6 +144,7 @@ struct ContentView: View {
                         firstDelayAdjustment.commit(setFirstDelay)
                         secondDelayAdjustment.commit(setSecondDelay)
                         commitEqualizerPreviews()
+                        commitLowPassPreviews()
                     }
                     .disabled(!engine.canStop)
                     .accessibilityIdentifier("stopAudio")
@@ -142,25 +155,32 @@ struct ContentView: View {
                     .keyboardShortcut("r", modifiers: [.command])
                 }
             }
-            .padding(24)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
         }
-        .frame(minWidth: 480, idealWidth: 540, minHeight: 520, idealHeight: 670)
+        .frame(minWidth: 480, idealWidth: 660, maxWidth: 680,
+               minHeight: 520, idealHeight: 810, maxHeight: 840)
         .onChange(of: selectedFirstOutputID) { _, _ in
             firstDelayAdjustment.cancel()
             firstEqualizerAdjustment.cancel()
+            firstLowPassAdjustment.cancel()
         }
         .onChange(of: selectedSecondOutputID) { _, _ in
             secondDelayAdjustment.cancel()
             secondEqualizerAdjustment.cancel()
+            secondLowPassAdjustment.cancel()
         }
         .onChange(of: engine.state) { _, state in
-            if case .failed = state { cancelEqualizerPreviews() }
+            if case .failed = state { cancelEqualizerPreviews(); cancelLowPassPreviews() }
         }
         .onChange(of: deviceCatalog.devices.map(\.id)) { _, availableDeviceIDs in
             let lostFirst = selectedFirstOutputID.map { !availableDeviceIDs.contains($0) } ?? false
             let lostSecond = selectedSecondOutputID.map { !availableDeviceIDs.contains($0) } ?? false
             if lostFirst || lostSecond {
                 cancelEqualizerPreviews()
+                cancelLowPassPreviews()
                 engine.selectedOutputBecameUnavailable()
             }
             if lostFirst { selectedFirstOutputID = nil }
@@ -175,13 +195,17 @@ struct ContentView: View {
 
     private func outputControls(_ title: String, identifier: String, selection: Binding<AudioDeviceID?>,
                                 otherOutput: AudioDeviceID?, adjustment: AudioDelayAdjustment,
-                                requested: Double, applied: Double?, commit: @escaping @MainActor (Double) -> Void,
+                                requested: Double, currentRequested: @escaping @MainActor () -> Double,
+                                applied: Double?, commit: @escaping @MainActor (Double) -> Void,
                                 equalizerAdjustment: AudioEqualizerAdjustment, requestedEQ: AudioEqualizerSettings,
                                 appliedEQ: AudioEqualizerSettings?,
                                 commitEQ: @escaping @MainActor (AudioEqualizerSettings) -> Void,
-                                resetEQ: @escaping @MainActor () -> Void) -> some View {
+                                resetEQ: @escaping @MainActor () -> Void,
+                                lowPassAdjustment: AudioLowPassAdjustment, requestedLowPass: AudioLowPassSettings,
+                                appliedLowPass: AudioLowPassSettings?,
+                                commitLowPass: @escaping @MainActor (AudioLowPassSettings) -> Void) -> some View {
         GroupBox(title) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
                 Picker("Aygıt", selection: selection) {
                     Text("Aygıt seçin").tag(nil as AudioDeviceID?)
                     ForEach(deviceCatalog.devices) { device in
@@ -194,7 +218,7 @@ struct ContentView: View {
                 .accessibilityIdentifier("\(identifier)AudioOutputPicker")
                 .disabled(!engine.canChangeSelection || deviceCatalog.devices.isEmpty)
 
-                AudioDelayControl(adjustment: adjustment, requested: requested, applied: applied,
+                AudioDelayControl(adjustment: adjustment, requested: requested, currentRequested: currentRequested, applied: applied,
                                   outputLabel: title, identifier: "\(identifier)AudioDelaySlider", commit: commit)
                     .disabled(!deviceCatalog.devices.contains { $0.id == selection.wrappedValue })
 
@@ -202,8 +226,13 @@ struct ContentView: View {
                 AudioEqualizerControl(adjustment: equalizerAdjustment, requested: requestedEQ, applied: appliedEQ,
                                       outputLabel: title, identifier: "\(identifier)AudioEQ", commit: commitEQ, reset: resetEQ)
                     .disabled(!deviceCatalog.devices.contains { $0.id == selection.wrappedValue } || isEngineFailed)
+
+                Divider()
+                AudioLowPassControl(adjustment: lowPassAdjustment, requested: requestedLowPass, applied: appliedLowPass,
+                                    outputLabel: title, identifier: "\(identifier)AudioLowPass", commit: commitLowPass)
+                    .disabled(!deviceCatalog.devices.contains { $0.id == selection.wrappedValue } || isEngineFailed)
             }
-            .padding(8)
+            .padding(4)
         }
     }
 
@@ -223,6 +252,14 @@ struct ContentView: View {
         updateControl { try engine.setSecondEqualizer(settings) }
     }
 
+    private func setFirstLowPass(_ settings: AudioLowPassSettings) {
+        updateControl { try engine.setFirstLowPass(settings) }
+    }
+
+    private func setSecondLowPass(_ settings: AudioLowPassSettings) {
+        updateControl { try engine.setSecondLowPass(settings) }
+    }
+
     private func resetFirstEqualizer() {
         updateControl { try engine.resetFirstEqualizer() }
     }
@@ -240,6 +277,17 @@ struct ContentView: View {
     private func cancelEqualizerPreviews() {
         firstEqualizerAdjustment.cancel()
         secondEqualizerAdjustment.cancel()
+    }
+
+    private func commitLowPassPreviews() {
+        firstLowPassAdjustment.commit(setFirstLowPass)
+        secondLowPassAdjustment.commit(setSecondLowPass)
+        cancelLowPassPreviews()
+    }
+
+    private func cancelLowPassPreviews() {
+        firstLowPassAdjustment.cancel()
+        secondLowPassAdjustment.cancel()
     }
 
     private func updateControl(_ update: () throws -> Void) {
