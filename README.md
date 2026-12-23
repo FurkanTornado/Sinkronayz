@@ -1,6 +1,8 @@
 # Sinkronayz
 
-macOS sistem sesini iki farklı fiziksel çıkışta çalan, her çıkışa bağımsız **0–1000 ms** ek PCM gecikmesi, **üç bant EQ** ve bağımsız **Low-Pass** uygulayan yerel SwiftUI uygulaması. T01–T03 MVP ve T06 bağımsız EQ işlevi tamamlandı; kullanıcı temel playback, senkronizasyon ve EQ işlevlerini manuel olarak doğrulayıp kabul ettiğini bildirdi.
+macOS sistem sesini iki farklı fiziksel çıkışta çalan, her çıkışa bağımsız **0–1000 ms** ek PCM gecikmesi, **üç bant EQ** ve bağımsız **Low-Pass** uygulayan yerel SwiftUI uygulaması. Mac'in ses ve sessiz tuşları iki hoparlörü birlikte yönetir.
+
+Sürüm: **1.0.0**
 
 ## Yerel derleme ve açılış
 
@@ -24,14 +26,22 @@ Release için `-configuration Release` kullanın; uygulama `build/Build/Products
 7. Slider bırakılınca ayar motora iletilir; klavye/erişilebilirlik adımları 300 ms boyunca birleştirilir. Çalarken güvenli durdurma → temizleme → yeniden başlatma nedeniyle kısa ses kesintisi olur. Dururken seçilen değer sonraki Başlat'ta uygulanır. Başarısızlıkta istek korunur ve hata gösterilir; aygıt/izni kontrol edip tekrar Başlat'ı deneyin.
 8. Aygıt değiştirmeden önce Sinkronayz içindeki **Durdur**'a basın; kaynak müziği duraklatmak motoru durdurmaz. Durdur veya uygulamadan çıkış yakalama kaynaklarını bırakıp normal ses yolunu geri açar; Stop/Start aynı oturumdaki istenen gecikme, EQ ve Low-Pass ayarlarını korur. Hata sonrasında aygıt seçimini, EQ ve Low-Pass kontrollerini açmak için Durdur kullanın. **Yenile** aygıt listesini günceller.
 
+### Ses tuşları ve maksimum ses
+
+Çalarken macOS'un varsayılan çıkışı **ana çıkış**, seçili diğer aygıt **takip eden çıkış** olur. Ses tuşları ana çıkışı değiştirir; takip edenin sesi `ana ses × maksimum ses` olarak ayarlanır. Örneğin ana ses %80, maksimum %75 ise takip eden %60 olur. Sessize alma da takip edene yansıtılır.
+
+**Maksimum ses** takip eden çıkışın kartından ayarlanır, aygıta göre kalıcı saklanır ve ses kesilmeden uygulanır. Varsayılan çıkış seçili iki aygıttan biri değilse ses takibi duraklar. Durdur'dan sonra takip eden aygıt son ses seviyesinde kalır.
+
 Eklenen gecikme, aygıtın doğal gecikmesinden ayrıdır ve Bluetooth gecikmesini azaltmaz: erken duyulan çıkışı bekletir. Motorun ortak başlangıç tamponu da ek gecikmeden ayrıdır. Slider değeri toplam akustik gecikme veya eşitleme doğruluğu ölçümü değildir.
 
 Yüksek EQ artırımları, özellikle yüksek seviyeli seste **hard clipping ve bozulma** oluşturabilir. Otomatik headroom telafisi yoktur; artırılmış EQ için bozulmasız çalma garantisi verilmez. EQ için Bypass ve Flat nötrdür; Low-Pass bağımsız çalışır.
 
-## MVP sınırları ve doğrulama
+## Sınırlar
 
-Tek process tap, ortak sınırlı PCM tamponu, bağımsız çıkışlar, sinc örnekleme dönüşümü ve temel saat kayması yönetimi kullanılır. Sistem varsayılan çıkışı ve aygıt örnekleme hızları değiştirilmez. Seçili aygıt/akış kaybolursa motor hata vererek güvenle durur; otomatik yeniden bağlanmaz. Otomatik eşitleme, mikrofon kalibrasyonu, kesintisiz ayar geçişi ve kalıcı tercihler yoktur. Korumalı içerik veya özel çıkış kullanan uygulamalar için evrensel uyumluluk garantisi verilmez.
+Tek process tap, ortak sınırlı PCM tamponu, bağımsız çıkışlar, sinc örnekleme dönüşümü ve temel saat kayması yönetimi kullanılır. Sistem varsayılan çıkışı ve aygıt örnekleme hızları değiştirilmez. Seçili aygıt/akış kaybolursa motor hata vererek güvenle durur; otomatik yeniden bağlanmaz. Otomatik eşitleme, mikrofon kalibrasyonu, gecikme/EQ/Low-Pass için kesintisiz ayar geçişi yoktur; maksimum ses dışındaki ayarlar uygulama kapanınca saklanmaz. Korumalı içerik veya özel çıkış kullanan uygulamalar için evrensel uyumluluk garantisi verilmez.
 
-Mevcut proje doğrulama kayıtları Debug/Release derlemeleri, statik analiz, sanitizer ve otomatik yazılım regresyonlarının geçtiğini bildiriyor. Kullanıcı temel playback, senkronizasyon ve EQ işlevlerini manuel doğrulayıp kabul ettiğini bildirdi. Bu görev sırasında agent bu donanım/akustik kabulünü veya GUI etkileşimlerini bağımsız olarak tekrarlamadı; otomatik kontroller de yeniden çalıştırılmadı. Ayrı bir T06 Final Audit yapılmış sayılmaz. Kullanıcının önceki 224/0 ms ile bildirdiği yaklaşık 20 dakikalık MVP dinleme sonucu nitel kanıttır; akustik ölçüm değildir ve evrensel varsayılan sayılmaz.
+Uygulama imzalı veya notarize edilmiş hazır paket olarak dağıtılmaz; kaynak koddan derlenir.
 
-Bu README, uygulamanın kullanıcıya dönük kurulumunu, kullanımını ve MVP sınırlarını özetler.
+## Lisans
+
+[MIT](LICENSE)

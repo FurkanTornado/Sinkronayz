@@ -179,13 +179,27 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var appliedEqualizers: AppliedAudioEqualizers?
     @Published private(set) var requestedLowPassFilters = AudioOutputLowPassFilters()
     @Published private(set) var appliedLowPassFilters: AppliedAudioLowPassFilters?
+    @Published private(set) var volumeFollowStatus: String?
+    @Published private(set) var volumeFollowState = AudioVolumeFollowState()
+    private lazy var volumeFollow: AudioVolumeFollow = {
+        let follow = AudioVolumeFollow(hardware: volumeHardware ?? CoreAudioVolumeHardware(), defaults: volumeDefaults)
+        follow.statusChanged = { [weak self] in self?.volumeFollowStatus = $0 }
+        follow.stateChanged = { [weak self] in self?.volumeFollowState = $0 }
+        return follow
+    }()
+    private let volumeHardware: VolumeHardware?
+    private let volumeDefaults: UserDefaults
     private let worker: AudioEngineWorker
     private var generation = 0
     private var outputs: (first: AudioDeviceID, second: AudioDeviceID)?
     private var restartAfterStop = false
     private var stopError: String?
 
-    init(worker: AudioEngineWorker = AudioEngineWorker()) { self.worker = worker }
+    init(volumeHardware: VolumeHardware? = nil, volumeDefaults: UserDefaults = .standard, worker: AudioEngineWorker = AudioEngineWorker()) {
+        self.volumeDefaults = volumeDefaults
+        self.volumeHardware = volumeHardware
+        self.worker = worker
+    }
 
     var canStart: Bool {
         switch state { case .ready, .failed: return true; default: return false }
@@ -195,6 +209,12 @@ final class AudioEngine: ObservableObject {
     }
     // A failed session must be explicitly stopped before the user can change its outputs.
     var canChangeSelection: Bool { state == .ready }
+
+    func followerMaximum(for uid: String) -> Float? { volumeFollow.maximum(for: uid) }
+
+    func setFollowerMaximum(_ value: Float, for uid: String) {
+        volumeFollow.setMaximum(value, for: uid)
+    }
 
     func start(firstOutput: AudioDeviceID, secondOutput: AudioDeviceID) {
         guard canStart else { return }
@@ -279,7 +299,9 @@ final class AudioEngine: ObservableObject {
                     self.appliedEqualizers = configuration.equalizers
                     self.appliedLowPassFilters = configuration.lowPassFilters
                     self.state = .running
+                    self.volumeFollow.start([firstOutput, secondOutput])
                 case let .failure(error):
+                    self.finishVolumeFollow()
                     self.configuration = ""; self.appliedDelays = nil; self.appliedEqualizers = nil; self.appliedLowPassFilters = nil
                     self.state = .failed(error.localizedDescription)
                 }
@@ -323,6 +345,7 @@ final class AudioEngine: ObservableObject {
                 if shouldRestart, let outputs = self.outputs {
                     self.beginStart(firstOutput: outputs.first, secondOutput: outputs.second)
                 } else {
+                    self.finishVolumeFollow()
                     self.outputs = nil
                     self.state = messages.isEmpty ? .ready : .failed(messages.joined(separator: "; "))
                 }
@@ -330,10 +353,19 @@ final class AudioEngine: ObservableObject {
         }
     }
 
+    private func finishVolumeFollow() {
+        if worker.hasRetainedResources() {
+            volumeFollow.suspendForCleanup()
+        } else {
+            volumeFollow.stop()
+        }
+    }
+
     // Application termination waits on the control queue, never on an audio callback/UI call.
     func shutdown() {
         generation += 1; restartAfterStop = false; stopError = nil
         let errors = worker.shutdown()
+        finishVolumeFollow()
         outputs = nil; appliedDelays = nil; appliedEqualizers = nil; appliedLowPassFilters = nil; configuration = ""
         state = errors.isEmpty ? .ready : .failed(errors.joined(separator: "; "))
     }
@@ -416,6 +448,10 @@ final class AudioEngineWorker: @unchecked Sendable {
 
     func stop(completion: @escaping @Sendable ([String]) -> Void) {
         queue.async { [self] in completion(cleanupSession()) }
+    }
+
+    func hasRetainedResources() -> Bool {
+        queue.sync { session?.hasResources ?? false }
     }
 
     @discardableResult func shutdown() -> [String] {

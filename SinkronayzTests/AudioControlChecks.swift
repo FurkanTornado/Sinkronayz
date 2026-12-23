@@ -52,6 +52,11 @@ struct AudioControlChecks {
         try checkSwiftPCMLowPassMapping()
         try await checkEngineDelays()
         try await checkEngineEqualizers()
+        checkVolumeFollow()
+        checkVolumeFollowMuteBugRepro()
+        checkVolumeFollowEdgeCases()
+        try await checkEngineVolumeFollow()
+        try await checkEngineVolumeFollowStateAndUI()
         try await checkEngineLowPass()
         try await checkContinuousSliderInteractions()
         checkDetachedFocusMonitorLifecycle()
@@ -453,7 +458,7 @@ struct AudioControlChecks {
     @MainActor
     private static func checkEngineLowPass() async throws {
         let trace = EngineSessionTrace()
-        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        let engine = AudioEngine(volumeHardware: FakeVolumeHardware(), worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
         defer { engine.shutdown() }
         precondition(engine.requestedLowPassFilters == AudioOutputLowPassFilters())
         for cutoff in [60.0, 150, 400] { try AudioLowPassSettings(cutoffHz: cutoff).validate() }
@@ -527,7 +532,7 @@ struct AudioControlChecks {
         }
         precondition(AudioLowPassPresentation.quantized(62.4) == 60 && AudioLowPassPresentation.quantized(62.5) == 65)
         let trace = EngineSessionTrace()
-        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        let engine = AudioEngine(volumeHardware: FakeVolumeHardware(), worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
         defer { engine.shutdown() }
         let first = AudioLowPassAdjustment(), second = AudioLowPassAdjustment()
         let commitFirst: @MainActor (AudioLowPassSettings) -> Void = { try! engine.setFirstLowPass($0) }
@@ -611,7 +616,7 @@ struct AudioControlChecks {
     @MainActor
     private static func checkEngineEqualizers() async throws {
         let trace = EngineSessionTrace()
-        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        let engine = AudioEngine(volumeHardware: FakeVolumeHardware(), worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
         defer { engine.shutdown() }
         let first = AudioEqualizerSettings(enabled: true, bassDB: 6, midDB: -2, trebleDB: 3)
         let second = AudioEqualizerSettings(enabled: true, bassDB: -4, midDB: -12, trebleDB: -12)
@@ -811,7 +816,7 @@ struct AudioControlChecks {
     @MainActor
     private static func checkFocusCommitCoordination() async throws {
         let trace = EngineSessionTrace()
-        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        let engine = AudioEngine(volumeHardware: FakeVolumeHardware(), worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
         let first = AudioDelayAdjustment(), second = AudioDelayAdjustment()
         var firstCommits = 0, secondCommits = 0
         let commitFirst: @MainActor (Double) -> Void = { firstCommits += 1; try! engine.setFirstDelay(milliseconds: $0) }
@@ -938,7 +943,7 @@ struct AudioControlChecks {
     @MainActor
     private static func checkDelayInteractions() async throws {
         let trace = EngineSessionTrace()
-        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        let engine = AudioEngine(volumeHardware: FakeVolumeHardware(), worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
         let first = AudioDelayAdjustment(), second = AudioDelayAdjustment()
         defer { first.cancel(); second.cancel(); engine.shutdown() }
         let commitFirst: @MainActor (Double) -> Void = { try! engine.setFirstDelay(milliseconds: $0) }
@@ -1023,7 +1028,7 @@ struct AudioControlChecks {
     @MainActor
     private static func checkEqualizerInteractions() async throws {
         let trace = EngineSessionTrace()
-        let engine = AudioEngine(worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        let engine = AudioEngine(volumeHardware: FakeVolumeHardware(), worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
         let first = AudioEqualizerAdjustment(), second = AudioEqualizerAdjustment()
         defer { first.cancel(); second.cancel(); engine.shutdown() }
         let commitFirst: @MainActor (AudioEqualizerSettings) -> Void = { try! engine.setFirstEqualizer($0) }
@@ -1150,7 +1155,7 @@ struct AudioControlChecks {
     private static func checkEngineDelays() async throws {
         let trace = EngineSessionTrace()
         let worker = AudioEngineWorker { trace.make(queue: $0, handler: $1) }
-        let engine = AudioEngine(worker: worker)
+        let engine = AudioEngine(volumeHardware: FakeVolumeHardware(), worker: worker)
         defer { engine.shutdown() }
         precondition(engine.requestedDelays == AudioDelaySettings() && engine.appliedDelays == nil)
         try engine.setFirstDelay(milliseconds: 5)
@@ -1434,5 +1439,495 @@ private final class TestResultBox<Value>: @unchecked Sendable {
             throw TestFailure.expectedSuccessfulStart
         }
         return value
+    }
+}
+
+@MainActor
+private final class FakeVolumeHardware: VolumeHardware {
+    var current: AudioDeviceID = 999
+    var uids: [AudioDeviceID: String] = [:]
+    var removed: Set<AudioDeviceID> = []
+    var volumes: [AudioDeviceID: Float] = [101: 0.8, 202: 0.6]
+    var mutes: [AudioDeviceID: Bool] = [101: false, 202: false]
+    var writes: [(AudioDeviceID, Float)] = []
+    var muteWrites: [(AudioDeviceID, Bool)] = []
+    var callback: (@MainActor () -> Void)?
+    var onMuteWrite: ((Bool) -> Void)?
+    var failVolume = false
+    var failMute = false
+    var missingMute = false
+    var failUID: Set<AudioDeviceID> = []
+    func defaultOutput() throws -> AudioDeviceID { current }
+    func uid(_ id: AudioDeviceID) throws -> String {
+        if removed.contains(id) { throw AudioPathError.status("uid", kAudioHardwareBadDeviceError) }
+        if failUID.contains(id) { throw AudioPathError.unsupported("transient uid error") }
+        return uids[id] ?? "test-\(id)"
+    }
+    func isDeviceAvailable(_ id: AudioDeviceID) -> Bool { !removed.contains(id) }
+    var quantizeVolumeReadback: ((Float) -> Float)?
+    func volume(_ id: AudioDeviceID) throws -> Float {
+        guard !removed.contains(id), let v = volumes[id] else { throw AudioPathError.unsupported("volume unavailable") }
+        return v
+    }
+    func mute(_ id: AudioDeviceID) throws -> Bool {
+        guard !removed.contains(id), !missingMute, let v = mutes[id] else { throw AudioPathError.unsupported("mute unavailable") }
+        return v
+    }
+    func setVolume(_ value: Float, _ id: AudioDeviceID) throws {
+        if failVolume { throw AudioPathError.unsupported("volume write failed") }
+        writes.append((id, value)); volumes[id] = quantizeVolumeReadback?(value) ?? value
+    }
+    func setMute(_ value: Bool, _ id: AudioDeviceID) throws {
+        if failMute { throw AudioPathError.unsupported("mute write failed") }
+        onMuteWrite?(value)
+        muteWrites.append((id, value)); mutes[id] = value
+    }
+    func observe(_ ids: [AudioDeviceID], change: @escaping @MainActor () -> Void) throws { callback = change }
+    func removeObservers() { callback = nil }
+    func notify() { callback?() }
+}
+
+extension AudioControlChecks {
+    @MainActor
+    private static func checkVolumeFollow() {
+        let suite = "Sinkronayz.T07.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hw = FakeVolumeHardware()
+        let follow = AudioVolumeFollow(hardware: hw, defaults: defaults)
+        follow.start([101, 202])
+        precondition(follow.status != nil && hw.writes.isEmpty && hw.muteWrites.isEmpty)
+        hw.current = 101; hw.notify()
+        precondition(abs(follow.maximum(for: "test-202")! - 0.75) < 0.0001)
+        hw.volumes[101] = 0.4; hw.notify()
+        precondition(abs(hw.volumes[202]! - 0.3) < 0.0001 && hw.writes.allSatisfy { $0.0 == 202 })
+        let count = hw.writes.count
+        hw.notify(); hw.notify()
+        precondition(hw.writes.count == count)
+        hw.volumes[202] = 0.9; hw.notify()
+        precondition(hw.volumes[101] == 0.4 && hw.writes.count == count)
+        hw.volumes[101] = 0.2; hw.notify()
+        hw.volumes[101] = 0.6; hw.notify()
+        follow.setMaximum(0.5, for: "test-202")
+        precondition(abs(hw.volumes[202]! - 0.3) < 0.0001)
+        precondition(defaults.float(forKey: "volumeFollow.maximum.test-202") == 0.5)
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[202] == true && hw.muteWrites.count == 1)
+        hw.current = 999; hw.notify()
+        let pausedWrites = hw.writes.count, pausedMutes = hw.muteWrites.count
+        hw.volumes[101] = 0.7; hw.notify()
+        precondition(hw.writes.count == pausedWrites && hw.muteWrites.count == pausedMutes && hw.mutes[202] == true)
+        hw.current = 101; hw.notify()
+        hw.volumes[101] = 0.8; hw.notify()
+        precondition(abs(hw.volumes[202]! - 0.4) < 0.0001 && hw.mutes[202] == true)
+        let ownedWrites = hw.muteWrites.count
+        follow.start([101, 202]) // reconfiguration retains owned mute
+        precondition(hw.mutes[202] == true && hw.muteWrites.count == ownedWrites)
+        hw.mutes[202] = false; hw.notify()
+        hw.notify(); hw.volumes[101] = 0.7; hw.notify()
+        precondition(hw.mutes[202] == false && hw.muteWrites.count == ownedWrites)
+        hw.mutes[101] = false; hw.notify()
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[202] == true)
+        hw.current = 202; hw.notify()
+        precondition(hw.mutes[202] == false && hw.muteWrites.last?.0 == 202)
+        precondition(follow.maximum(for: "test-101") != nil)
+        hw.mutes[202] = true; hw.notify()
+        precondition(hw.mutes[101] == true) // already muted by user
+        let beforeStop = hw.muteWrites.count
+        let oldCallback = hw.callback
+        follow.stop()
+        oldCallback?()
+        precondition(hw.callback == nil && hw.muteWrites.count == beforeStop && hw.mutes[101] == true)
+        // Zero leader initializes to 100%; no division or forced mute.
+        hw.current = 101; hw.volumes[101] = 0; hw.mutes[101] = false; hw.mutes[202] = false
+        let fresh = AudioVolumeFollow(hardware: hw, defaults: UserDefaults(suiteName: suite + ".zero")!)
+        fresh.start([101, 202])
+        precondition(fresh.maximum(for: "test-202") == 1 && hw.volumes[202] == 0)
+        hw.volumes[101] = 0.001; hw.notify()
+        precondition(hw.volumes[202]! > 0)
+        hw.missingMute = true; hw.volumes[101] = 0.5; hw.notify()
+        precondition(fresh.status != nil && hw.volumes[202] == 0.5)
+        hw.missingMute = false; hw.failMute = true; hw.mutes[101] = true; hw.notify()
+        precondition(fresh.status != nil && hw.mutes[202] == false)
+        hw.failMute = false; hw.failVolume = true; hw.volumes[101] = 0.4; hw.notify()
+        precondition(fresh.status != nil)
+        hw.failVolume = false; hw.mutes[101] = false; hw.notify()
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[202] == true)
+        fresh.stop()
+        precondition(hw.mutes[202] == false)
+        UserDefaults.standard.removePersistentDomain(forName: suite + ".zero")
+        print("Volume follow: PASS")
+    }
+
+    @MainActor
+    private static func checkVolumeFollowMuteBugRepro() {
+        let suite = "Sinkronayz.T07.repro.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hw = FakeVolumeHardware()
+        hw.current = 101
+        hw.uids = [101: "mac", 202: "grundig", 303: "grundig", 404: "other"]
+        hw.volumes = [101: 0.8, 202: 0.6, 303: 0.6, 404: 0.5]
+        hw.mutes = [101: false, 202: false, 303: true, 404: false]
+        let follow = AudioVolumeFollow(hardware: hw, defaults: defaults)
+        follow.start([101, 202])
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[202] == true)
+        // Old ID 202 disappears; same UID returns as 303 while leader is now unmuted.
+        hw.removed.insert(202)
+        hw.mutes[101] = false
+        follow.start([101, 303])
+        precondition(hw.mutes[303] == false, "Reconnected same-UID follower stayed muted or refresh got stuck")
+        hw.volumes[101] = 0.4; hw.notify()
+        precondition(abs(hw.volumes[303]! - 0.3) < 0.0001, "Volume follow blocked by stale ownedMute")
+        print("Volume follow mute release repro: PASS")
+    }
+
+    @MainActor
+    private static func checkVolumeFollowEdgeCases() {
+        let suite = "Sinkronayz.T07.edges.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Same UID returns with new ID while leader is STILL muted: keep ownership and unmute later.
+        let hw = FakeVolumeHardware()
+        hw.current = 101
+        hw.uids = [101: "mac", 202: "grundig", 303: "grundig", 404: "other"]
+        hw.volumes = [101: 0.8, 202: 0.6, 303: 0.6, 404: 0.5]
+        hw.mutes = [101: false, 202: false, 303: true, 404: false]
+        let follow = AudioVolumeFollow(hardware: hw, defaults: defaults)
+        follow.start([101, 202])
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[202] == true)
+        hw.removed.insert(202)
+        let muteWritesBeforeReconnect = hw.muteWrites.count
+        follow.start([101, 303])
+        precondition(hw.mutes[303] == true && hw.muteWrites.count == muteWritesBeforeReconnect)
+        precondition(follow.state.followerID == 303 && follow.state.followerUID == "grundig")
+        hw.mutes[101] = false; hw.notify()
+        precondition(hw.mutes[303] == false)
+
+        // 2. Old ID disappears and returns as the LEADER: safely unmute it without touching the new follower.
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[303] == true)
+        hw.removed.insert(303)
+        hw.uids[505] = "grundig"; hw.volumes[505] = 0.7; hw.mutes[505] = true
+        hw.current = 505; hw.mutes[101] = false
+        follow.start([505, 101])
+        precondition(hw.mutes[505] == false && hw.mutes[101] == false)
+
+        // 3. Old ID disappears and a completely different UID is selected: do not touch it and keep following.
+        hw.current = 101; hw.mutes[101] = false; hw.mutes[505] = false
+        follow.start([101, 505])
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[505] == true)
+        hw.removed.insert(505)
+        hw.mutes[404] = true // user mute on unrelated speaker
+        hw.mutes[101] = false
+        hw.volumes[101] = 0.8
+        let writesBeforeOther = hw.muteWrites.count
+        follow.start([101, 404])
+        precondition(hw.mutes[404] == true && hw.muteWrites.count == writesBeforeOther)
+        hw.volumes[101] = 0.4; hw.notify()
+        precondition(abs(hw.volumes[404]! - 0.25) < 0.0001)
+
+        // 4. Old ID reused by a DIFFERENT device while same UID returns as a new ID: never touch reused ID.
+        hw.mutes[101] = false; hw.mutes[404] = false
+        hw.uids[606] = "grundig"; hw.volumes[606] = 0.4; hw.mutes[606] = false
+        follow.start([101, 606])
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[606] == true)
+        hw.uids[606] = "intruder" // reused ID holding a different speaker's user mute
+        hw.uids[707] = "grundig"; hw.volumes[707] = 0.4; hw.mutes[707] = true
+        hw.mutes[101] = false
+        let intruderWritesBefore = hw.muteWrites.filter { $0.0 == 606 }.count
+        follow.start([101, 707])
+        precondition(hw.mutes[606] == true && hw.muteWrites.filter { $0.0 == 606 }.count == intruderWritesBefore)
+        precondition(hw.mutes[707] == false)
+
+        // 5. stop() with missing old ID reports clean status, then reconciles same UID on next start.
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[707] == true)
+        hw.removed.insert(707)
+        follow.stop()
+        precondition(follow.status == nil && follow.state == AudioVolumeFollowState())
+        hw.uids[808] = "grundig"; hw.volumes[808] = 0.4; hw.mutes[808] = true
+        hw.mutes[101] = false
+        follow.start([101, 808])
+        precondition(hw.mutes[808] == false && follow.status == nil)
+
+        // 6. Transient write error while device IS present keeps ownership and does not clobber on role switch.
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[808] == true)
+        hw.failMute = true
+        hw.current = 808 // role swap while 808 is present but setMute(false, 808) fails
+        hw.notify()
+        precondition(follow.status != nil && hw.mutes[808] == true && hw.mutes[101] == true)
+        hw.mutes[101] = false; hw.notify()
+        precondition(hw.mutes[101] == false) // did not steal ownership onto 101
+        hw.failMute = false; hw.mutes[808] = false; hw.notify()
+        precondition(follow.status == nil)
+        hw.mutes[101] = false; hw.mutes[808] = true; hw.notify()
+        precondition(hw.mutes[101] == true)
+        hw.failMute = true
+        follow.stop() // transient failure on stop keeps ownership and reports status
+        precondition(follow.status != nil && hw.mutes[101] == true)
+        hw.failMute = false
+        follow.stop() // retry succeeds and clears mute & status
+        precondition(follow.status == nil && hw.mutes[101] == false)
+
+        // 7. Transient UID read error while device IS present retains ownership and does not block volume follow.
+        hw.current = 101; hw.mutes[101] = false; hw.mutes[808] = false
+        follow.start([101, 808])
+        hw.mutes[101] = true; hw.notify()
+        precondition(hw.mutes[808] == true)
+        hw.failUID.insert(808)
+        hw.mutes[101] = false
+        follow.start([101, 404])
+        precondition(follow.status != nil && hw.mutes[808] == true)
+        hw.volumes[101] = 0.8; hw.notify()
+        precondition(abs(hw.volumes[404]! - 0.5) < 0.0001)
+        hw.failUID.remove(808)
+        hw.notify()
+        precondition(hw.mutes[808] == false && follow.status == nil)
+
+        // 8. Quantized hardware readback does not cause a write loop.
+        hw.quantizeVolumeReadback = { ($0 * 16).rounded() / 16 }
+        hw.volumes[101] = 0.5; hw.notify()
+        let quantizedWrites = hw.writes.count
+        hw.notify(); hw.notify(); hw.notify()
+        precondition(hw.writes.count == quantizedWrites)
+        hw.quantizeVolumeReadback = nil
+
+        // 9. Corrupt persisted maxima are ignored; 0% and 100% persist cleanly by UID.
+        defaults.set(Float(1.5), forKey: "volumeFollow.maximum.corrupt")
+        defaults.set(Float(-0.2), forKey: "volumeFollow.maximum.neg")
+        defaults.set(Float.nan, forKey: "volumeFollow.maximum.nan")
+        defaults.set("bad", forKey: "volumeFollow.maximum.str")
+        precondition(follow.maximum(for: "corrupt") == nil)
+        precondition(follow.maximum(for: "neg") == nil)
+        precondition(follow.maximum(for: "nan") == nil)
+        precondition(follow.maximum(for: "str") == nil)
+        follow.setMaximum(0, for: "grundig")
+        follow.setMaximum(1, for: "mac")
+        let restored = AudioVolumeFollow(hardware: hw, defaults: defaults)
+        precondition(restored.maximum(for: "grundig") == 0)
+        precondition(restored.maximum(for: "mac") == 1)
+        follow.stop()
+        print("Volume follow edge cases: PASS (reconnect muted/leader/other, ID reuse, stop+reconnect, transient write/UID errors, quantized readback, UID persistence)")
+    }
+
+    @MainActor
+    private static func checkEngineVolumeFollow() async throws {
+        let suite = "Sinkronayz.T07.engine.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hw = FakeVolumeHardware()
+        hw.current = 101
+        let trace = EngineSessionTrace()
+        let engine = AudioEngine(volumeHardware: hw, volumeDefaults: defaults, worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        defer { engine.shutdown() }
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        hw.onMuteWrite = { if !$0 { precondition(trace.activeCount == 0) } }
+        let starts = trace.starts.count
+        hw.mutes[101] = true; hw.notify()
+        hw.volumes[101] = 0.3; hw.notify()
+        engine.setFollowerMaximum(0.4, for: "test-202")
+        precondition(trace.starts.count == starts && hw.mutes[202] == true)
+        try engine.setFirstDelay(milliseconds: 20)
+        try await waitUntil { engine.state == .running }
+        precondition(hw.mutes[202] == true && hw.muteWrites.filter { !$0.1 }.isEmpty)
+        engine.stop()
+        try await waitUntil { engine.state == .ready }
+        precondition(hw.callback == nil && hw.mutes[202] == false)
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        precondition(hw.mutes[202] == true)
+        engine.selectedOutputBecameUnavailable()
+        try await waitUntil { if case .failed = engine.state { return true }; return false }
+        precondition(hw.callback == nil && hw.mutes[202] == false)
+        engine.stop()
+        try await waitUntil { engine.state == .ready }
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        precondition(hw.mutes[202] == true)
+        trace.prepareNext(failsStart: true)
+        try engine.setFirstDelay(milliseconds: 35)
+        try await waitUntil { if case .failed = engine.state { return true }; return false }
+        precondition(hw.callback == nil && hw.mutes[202] == false)
+        engine.stop()
+        try await waitUntil { engine.state == .ready }
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        engine.shutdown()
+        precondition(hw.callback == nil && hw.mutes[202] == false)
+        trace.prepareNext(cleanupFailures: 1)
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        engine.stop()
+        try await waitUntil { if case .failed = engine.state { return true }; return false }
+        precondition(hw.callback == nil && hw.mutes[202] == true && trace.activeCount == 1)
+        engine.stop()
+        try await waitUntil { engine.state == .ready }
+        precondition(hw.mutes[202] == false && trace.activeCount == 0)
+        print("Engine volume lifecycle: PASS")
+    }
+
+    @MainActor
+    private static func checkEngineVolumeFollowStateAndUI() async throws {
+        let suite = "Sinkronayz.T07.ui.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hw = FakeVolumeHardware()
+        hw.current = 101
+        hw.uids = [101: "mac-uid", 202: "bt-uid", 303: "bt-uid"]
+        hw.volumes = [101: 0.8, 202: 0.6, 303: 0.2]
+        let trace = EngineSessionTrace()
+        let engine = AudioEngine(volumeHardware: hw, volumeDefaults: defaults, worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        defer { engine.shutdown() }
+
+        // Stopped: role and maximum are unknown (never misleading).
+        precondition(engine.volumeFollowState == AudioVolumeFollowState())
+        precondition(engine.volumeFollowStatus == nil)
+
+        var publishedStates: [AudioVolumeFollowState] = []
+        let cancellable = engine.$volumeFollowState.sink { publishedStates.append($0) }
+        defer { cancellable.cancel() }
+
+        // First Start computes initial maximum (0.6 / 0.8 = 0.75) and publishes automatically.
+        engine.start(firstOutput: 101, secondOutput: 202)
+        try await waitUntil { engine.state == .running }
+        precondition(engine.volumeFollowState.leaderID == 101)
+        precondition(engine.volumeFollowState.followerID == 202)
+        precondition(engine.volumeFollowState.followerUID == "bt-uid")
+        precondition(abs((engine.volumeFollowState.followerMaximum ?? -1) - 0.75) < 0.0001)
+        precondition(publishedStates.contains { $0.followerID == 202 && $0.followerMaximum != nil })
+        precondition(engine.volumeFollowStatus == nil)
+
+        // Presentation & warning rules.
+        precondition(AudioMaximumVolumePresentation.percent(from: 0.75) == 75)
+        precondition(AudioMaximumVolumePresentation.percent(from: -1) == 0)
+        precondition(AudioMaximumVolumePresentation.percent(from: 2) == 100)
+        precondition(AudioMaximumVolumePresentation.scalar(from: 0) == 0)
+        precondition(AudioMaximumVolumePresentation.scalar(from: 100) == 1)
+        precondition(AudioMaximumVolumePresentation.zeroWarning(displayedPercent: 0, storedMaximum: 0) != nil)
+        precondition(AudioMaximumVolumePresentation.zeroWarning(displayedPercent: 0, storedMaximum: 0.004)?.contains("%1") == true)
+        precondition(AudioMaximumVolumePresentation.zeroWarning(displayedPercent: 1, storedMaximum: 0.01) == nil)
+        precondition(AudioMaximumVolumePresentation.zeroWarning(displayedPercent: 75, storedMaximum: 0.75) == nil)
+
+        // Numeric parsing & adjustment interaction checks.
+        for (text, expected) in [("0", 0), ("1", 1), ("75", 75), ("100", 100), ("007", 7)] {
+            precondition(AudioMaximumVolumeAdjustment.parse(text) == expected)
+        }
+        for invalid in ["", "-1", "+1", "1.5", "101", " 5", "abc", "١", "999999999999999"] {
+            precondition(AudioMaximumVolumeAdjustment.parse(invalid) == nil)
+        }
+
+        let adjustment = AudioMaximumVolumeAdjustment()
+        let startsBeforeUI = trace.starts.count
+        let commit: @MainActor (Int) -> Void = { percent in
+            engine.setFollowerMaximum(AudioMaximumVolumePresentation.scalar(from: percent), for: "bt-uid")
+        }
+        // Slider drag applies immediately without restarting the engine.
+        adjustment.useSlider(rawValue: 50.4, current: 75, commit: commit)
+        precondition(engine.volumeFollowState.followerMaximum == 0.5)
+        precondition(abs((hw.volumes[202] ?? -1) - 0.4) < 0.0001)
+        precondition(trace.starts.count == startsBeforeUI && engine.state == .running)
+        // Enter commits valid value; late editText after close cannot resurrect editing.
+        adjustment.beginTextEditing(current: 50)
+        adjustment.editText("0")
+        precondition(adjustment.finishTextEditing(commit: commit, discardInvalid: false))
+        precondition(adjustment.draft == nil && engine.volumeFollowState.followerMaximum == 0 && hw.volumes[202] == 0)
+        adjustment.editText("99")
+        precondition(adjustment.draft == nil && engine.volumeFollowState.followerMaximum == 0)
+        // Step respects lower bound 0 and increments cleanly.
+        adjustment.step(-1, current: 0, commit: commit)
+        precondition(engine.volumeFollowState.followerMaximum == 0)
+        adjustment.step(1, current: 0, commit: commit)
+        precondition(engine.volumeFollowState.followerMaximum == 0.01)
+        // Invalid input on Enter stays editable; focus loss discards it without changing applied value.
+        adjustment.beginTextEditing(current: 1)
+        adjustment.editText("120")
+        precondition(!adjustment.finishTextEditing(commit: commit, discardInvalid: false))
+        precondition(adjustment.hasInvalidInput && adjustment.draft == "120" && engine.volumeFollowState.followerMaximum == 0.01)
+        precondition(!adjustment.finishTextEditing(commit: commit, discardInvalid: true))
+        precondition(adjustment.hasInvalidInput && adjustment.draft == nil && engine.volumeFollowState.followerMaximum == 0.01)
+        // Escape discards without committing.
+        adjustment.beginTextEditing(current: 1)
+        adjustment.editText("80")
+        adjustment.cancelTextEditing()
+        precondition(adjustment.draft == nil && engine.volumeFollowState.followerMaximum == 0.01)
+        // Valid focus loss commits immediately, and 100% bound works.
+        adjustment.beginTextEditing(current: 1)
+        adjustment.editText("100")
+        precondition(adjustment.finishTextEditing(commit: commit, discardInvalid: true))
+        precondition(engine.volumeFollowState.followerMaximum == 1 && abs((hw.volumes[202] ?? -1) - 0.8) < 0.0001)
+        adjustment.step(1, current: 100, commit: commit)
+        precondition(engine.volumeFollowState.followerMaximum == 1)
+        // Slider handoff clears draft and invalid flag.
+        adjustment.beginTextEditing(current: 100)
+        adjustment.editText("bad")
+        _ = adjustment.finishTextEditing(commit: commit, discardInvalid: false)
+        adjustment.useSlider(rawValue: 42.6, current: 100, commit: commit)
+        precondition(adjustment.draft == nil && !adjustment.hasInvalidInput && engine.volumeFollowState.followerMaximum == 0.43)
+        precondition(trace.starts.count == startsBeforeUI && engine.state == .running)
+
+        // Default output changes role automatically and computes the new follower's initial maximum.
+        hw.current = 202; hw.notify()
+        precondition(engine.volumeFollowState.leaderID == 202)
+        precondition(engine.volumeFollowState.followerID == 101)
+        precondition(engine.volumeFollowState.followerUID == "mac-uid")
+        precondition(engine.volumeFollowState.followerMaximum != nil)
+        precondition(trace.starts.count == startsBeforeUI)
+
+        // Unselected default clears role and shows warning without failing the engine.
+        hw.current = 999; hw.notify()
+        precondition(engine.volumeFollowState == AudioVolumeFollowState())
+        precondition(engine.volumeFollowStatus != nil && engine.state == .running)
+
+        // Returning to 101 clears warning and restores bt-uid maximum.
+        hw.current = 101; hw.notify()
+        precondition(engine.volumeFollowStatus == nil && engine.volumeFollowState.followerMaximum == 0.43)
+
+        // Non-fatal volume write warning is separate from engine failure and keeps the set maximum visible.
+        hw.failVolume = true
+        engine.setFollowerMaximum(0.25, for: "bt-uid")
+        precondition(engine.volumeFollowStatus != nil && engine.state == .running)
+        precondition(engine.volumeFollowState.followerMaximum == 0.25)
+        hw.failVolume = false
+        hw.volumes[101] = 0.4; hw.notify()
+        precondition(engine.volumeFollowStatus == nil && abs((hw.volumes[202] ?? -1) - 0.1) < 0.0001)
+
+        // Stop clears role state; restarting with a new ID for the same UID restores stored 25%.
+        engine.stop()
+        try await waitUntil { engine.state == .ready }
+        precondition(engine.volumeFollowState == AudioVolumeFollowState() && engine.volumeFollowStatus == nil)
+
+        // Fresh engine instance proves UserDefaults UID persistence (0.25 restored, not 0.2 / 0.4 = 0.5).
+        let freshEngine = AudioEngine(volumeHardware: hw, volumeDefaults: defaults, worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        defer { freshEngine.shutdown() }
+        freshEngine.start(firstOutput: 101, secondOutput: 303)
+        try await waitUntil { freshEngine.state == .running }
+        precondition(freshEngine.volumeFollowState.followerID == 303)
+        precondition(freshEngine.volumeFollowState.followerUID == "bt-uid")
+        precondition(freshEngine.volumeFollowState.followerMaximum == 0.25)
+        precondition(abs((hw.volumes[303] ?? -1) - 0.1) < 0.0001)
+
+        // Missing initial volume leaves role known without fabricating a maximum value.
+        let freshSuite = suite + ".novol"
+        let freshDefaults = UserDefaults(suiteName: freshSuite)!
+        defer { freshDefaults.removePersistentDomain(forName: freshSuite) }
+        hw.removed.insert(101)
+        let noVolEngine = AudioEngine(volumeHardware: hw, volumeDefaults: freshDefaults, worker: AudioEngineWorker { trace.make(queue: $0, handler: $1) })
+        defer { noVolEngine.shutdown() }
+        noVolEngine.start(firstOutput: 101, secondOutput: 303)
+        try await waitUntil { noVolEngine.state == .running }
+        precondition(noVolEngine.volumeFollowState.leaderID == 101 && noVolEngine.volumeFollowState.followerID == 303)
+        precondition(noVolEngine.volumeFollowState.followerMaximum == nil && noVolEngine.volumeFollowStatus != nil)
+        hw.removed.remove(101)
+        print("Engine volume state and UI controls: PASS (role switch, initial max publication, UID restore, bounds, restart-free apply, warnings, numeric/slider interactions)")
     }
 }

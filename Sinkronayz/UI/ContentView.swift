@@ -12,6 +12,8 @@ struct ContentView: View {
     @StateObject private var secondEqualizerAdjustment = AudioEqualizerAdjustment()
     @StateObject private var firstLowPassAdjustment = AudioLowPassAdjustment()
     @StateObject private var secondLowPassAdjustment = AudioLowPassAdjustment()
+    @StateObject private var firstMaxVolumeAdjustment = AudioMaximumVolumeAdjustment()
+    @StateObject private var secondMaxVolumeAdjustment = AudioMaximumVolumeAdjustment()
     @State private var controlError: String?
 
     private var hasTwoDistinctAvailableOutputs: Bool {
@@ -60,7 +62,8 @@ struct ContentView: View {
                                    commitEQ: setFirstEqualizer, resetEQ: resetFirstEqualizer,
                                    lowPassAdjustment: firstLowPassAdjustment, requestedLowPass: engine.requestedLowPassFilters.first,
                                    appliedLowPass: AudioLowPassPresentation.applied(engine.appliedLowPassFilters, first: true, selectedOutput: selectedFirstOutputID),
-                                   commitLowPass: setFirstLowPass)
+                                   commitLowPass: setFirstLowPass,
+                                   maxVolumeAdjustment: firstMaxVolumeAdjustment)
 
                     outputControls("İkinci çıkış", identifier: "second", selection: $selectedSecondOutputID,
                                    otherOutput: selectedFirstOutputID, adjustment: secondDelayAdjustment,
@@ -76,9 +79,10 @@ struct ContentView: View {
                                    commitEQ: setSecondEqualizer, resetEQ: resetSecondEqualizer,
                                    lowPassAdjustment: secondLowPassAdjustment, requestedLowPass: engine.requestedLowPassFilters.second,
                                    appliedLowPass: AudioLowPassPresentation.applied(engine.appliedLowPassFilters, first: false, selectedOutput: selectedSecondOutputID),
-                                   commitLowPass: setSecondLowPass)
+                                   commitLowPass: setSecondLowPass,
+                                   maxVolumeAdjustment: secondMaxVolumeAdjustment)
 
-                    Text("Ayarlar çıkış yuvasında korunur. Çalarken aygıt değiştirmek için önce durdurun; ayar değişiklikleri kısa bir ses kesintisiyle uygulanır.")
+                    Text("Gecikme, EQ ve Low-Pass ayarları çıkış yuvasında korunur ve çalarken kısa bir ses kesintisiyle uygulanır. Çalarken aygıt değiştirmek için önce durdurun. Maksimum ses aygıta göre saklanır ve kesintisiz uygulanır.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -122,6 +126,14 @@ struct ContentView: View {
                 }
                 .accessibilityIdentifier("audioEngineState")
                 .fixedSize(horizontal: false, vertical: true)
+                if let volumeFollowStatus = engine.volumeFollowStatus {
+                    Label(volumeFollowStatus, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("volumeFollowStatus")
+                }
                 if let controlError {
                     Label(controlError, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red)
@@ -166,14 +178,21 @@ struct ContentView: View {
             firstDelayAdjustment.cancel()
             firstEqualizerAdjustment.cancel()
             firstLowPassAdjustment.cancel()
+            firstMaxVolumeAdjustment.cancel()
         }
         .onChange(of: selectedSecondOutputID) { _, _ in
             secondDelayAdjustment.cancel()
             secondEqualizerAdjustment.cancel()
             secondLowPassAdjustment.cancel()
+            secondMaxVolumeAdjustment.cancel()
         }
         .onChange(of: engine.state) { _, state in
-            if case .failed = state { cancelEqualizerPreviews(); cancelLowPassPreviews() }
+            if case .failed = state {
+                cancelEqualizerPreviews()
+                cancelLowPassPreviews()
+                firstMaxVolumeAdjustment.cancel()
+                secondMaxVolumeAdjustment.cancel()
+            }
         }
         .onChange(of: deviceCatalog.devices.map(\.id)) { _, availableDeviceIDs in
             let lostFirst = selectedFirstOutputID.map { !availableDeviceIDs.contains($0) } ?? false
@@ -203,8 +222,10 @@ struct ContentView: View {
                                 resetEQ: @escaping @MainActor () -> Void,
                                 lowPassAdjustment: AudioLowPassAdjustment, requestedLowPass: AudioLowPassSettings,
                                 appliedLowPass: AudioLowPassSettings?,
-                                commitLowPass: @escaping @MainActor (AudioLowPassSettings) -> Void) -> some View {
-        GroupBox(title) {
+                                commitLowPass: @escaping @MainActor (AudioLowPassSettings) -> Void,
+                                maxVolumeAdjustment: AudioMaximumVolumeAdjustment) -> some View {
+        let isSelectedAvailable = deviceCatalog.devices.contains { $0.id == selection.wrappedValue }
+        return GroupBox(title) {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Aygıt", selection: selection) {
                     Text("Aygıt seçin").tag(nil as AudioDeviceID?)
@@ -218,21 +239,66 @@ struct ContentView: View {
                 .accessibilityIdentifier("\(identifier)AudioOutputPicker")
                 .disabled(!engine.canChangeSelection || deviceCatalog.devices.isEmpty)
 
+                if let selectedID = selection.wrappedValue, isSelectedAvailable {
+                    volumeRoleSection(title: title, identifier: identifier, selectedID: selectedID,
+                                      adjustment: maxVolumeAdjustment)
+                }
+
                 AudioDelayControl(adjustment: adjustment, requested: requested, currentRequested: currentRequested, applied: applied,
                                   outputLabel: title, identifier: "\(identifier)AudioDelaySlider", commit: commit)
-                    .disabled(!deviceCatalog.devices.contains { $0.id == selection.wrappedValue })
+                    .disabled(!isSelectedAvailable)
 
                 Divider()
                 AudioEqualizerControl(adjustment: equalizerAdjustment, requested: requestedEQ, applied: appliedEQ,
                                       outputLabel: title, identifier: "\(identifier)AudioEQ", commit: commitEQ, reset: resetEQ)
-                    .disabled(!deviceCatalog.devices.contains { $0.id == selection.wrappedValue } || isEngineFailed)
+                    .disabled(!isSelectedAvailable || isEngineFailed)
 
                 Divider()
                 AudioLowPassControl(adjustment: lowPassAdjustment, requested: requestedLowPass, applied: appliedLowPass,
                                     outputLabel: title, identifier: "\(identifier)AudioLowPass", commit: commitLowPass)
-                    .disabled(!deviceCatalog.devices.contains { $0.id == selection.wrappedValue } || isEngineFailed)
+                    .disabled(!isSelectedAvailable || isEngineFailed)
             }
             .padding(4)
+        }
+    }
+
+    @ViewBuilder
+    private func volumeRoleSection(title: String, identifier: String, selectedID: AudioDeviceID,
+                                   adjustment: AudioMaximumVolumeAdjustment) -> some View {
+        let volumeState = engine.volumeFollowState
+        if volumeState.leaderID == selectedID {
+            Divider()
+            Label("Ana çıkış — Mac ses tuşlarıyla yönetilir.", systemImage: "speaker.wave.2")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("\(identifier)AudioVolumeRole")
+        } else if volumeState.followerID == selectedID {
+            Divider()
+            if let uid = volumeState.followerUID, let maximum = volumeState.followerMaximum {
+                AudioMaximumVolumeControl(
+                    adjustment: adjustment,
+                    uid: uid,
+                    maximum: maximum,
+                    currentMaximum: {
+                        let current = engine.volumeFollowState
+                        guard current.followerID == selectedID, current.followerUID == uid else { return nil }
+                        return current.followerMaximum
+                    },
+                    outputLabel: title,
+                    identifier: "\(identifier)AudioMaxVolume",
+                    commit: { percent in
+                        engine.setFollowerMaximum(AudioMaximumVolumePresentation.scalar(from: percent), for: uid)
+                    }
+                )
+                .disabled(isEngineFailed)
+            } else {
+                Label("Takip eden çıkış — maksimum ses henüz okunamadı.", systemImage: "speaker.wave.1")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(identifier)AudioVolumeRole")
+            }
         }
     }
 
